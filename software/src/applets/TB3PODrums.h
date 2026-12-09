@@ -77,11 +77,11 @@ public:
 
       for (int v = 0; v < 2; v++) {
         // Same rule as TB-3PO's gate: a step sounds if gated, or if the previous step slid
-        const bool prev_slid = ties && bit(slides[v], prev);
-        const bool sounds = bit(gates[v], step) || prev_slid;
+        const bool prev_slid = ties && td_bit(slides[v], prev);
+        const bool sounds = td_bit(gates[v], step) || prev_slid;
         // A slid step holds the gate high into the next step, so that next hit is "tied" (no new edge)
         if (sounds && !held[v]) ClockOut(v);
-        held[v] = ties && sounds && bit(slides[v], step);
+        held[v] = ties && sounds && td_bit(slides[v], step);
         fired[v] = sounds;
       }
     }
@@ -194,7 +194,7 @@ private:
   uint32_t gates[2] = {0, 0};
   uint32_t slides[2] = {0, 0};
 
-  static bool bit(uint32_t field, int n) { return (field >> n) & 1; }
+  static bool td_bit(uint32_t field, int n) { return (field >> n) & 1; }
 
   bool rand_bit(int prob) { return (int)random(100) < prob; }
 
@@ -230,7 +230,7 @@ private:
     for (int i = 0; i < num_steps; i++) {
       const int x = 1 + (i % 16) * 4;
       const int y = y0 + (i / 16) * 4;
-      if (bit(gates[v], i)) gfxRect(x, y, 3, 3);
+      if (td_bit(gates[v], i)) gfxRect(x, y, 3, 3);
       else gfxPixel(x + 1, y + 1);
       if (i == step) gfxFrame(x - 1, y - 1, 5, 5);
     }
