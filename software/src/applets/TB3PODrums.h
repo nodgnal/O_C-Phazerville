@@ -38,16 +38,7 @@ public:
   const char* applet_name() { return "3PO Drums"; }
   const uint8_t* applet_icon() { return PhzIcons::tb3P0; }
 
-  void Start() {
-    lock_seed = 0;
-    ties = true;
-    num_steps = 16;
-    dens_enc[0] = 10; // 0..14, treated as -7..+7
-    dens_enc[1] = 9;
-    held[0] = held[1] = false;
-    Reset();
-    regenerate();
-  }
+  void Start();
 
   void Reset() {
     if (!lock_seed) reseed();
@@ -87,92 +78,20 @@ public:
     }
   }
 
-  void View() { DrawGraphics(); }
+  void View();
 
-  void OnButtonPress() override {
-    if (cursor == TIES) ties = !ties;
-    else CursorToggle();
-  }
+  void OnButtonPress() override;
 
-  void AuxButton() {
-    if (cursor == LOCK_SEED) Reset();
-    CancelEdit();
-  }
+  void AuxButton();
 
-  void OnEncoderMove(int direction) {
-    if (!EditMode()) {
-      MoveCursor(cursor, direction, MAX_CURSOR);
-      if (!lock_seed && cursor == DIGIT1) cursor = DENS_A;
-      if (!lock_seed && cursor == DIGIT4) cursor = LOCK_SEED;
-      return;
-    }
+  void OnEncoderMove(int direction);
 
-    switch (cursor) {
-    case LOCK_SEED:
-      lock_seed += direction;
-      if (lock_seed > 1 || lock_seed < 0) Reset();
-      lock_seed = constrain(lock_seed, 0, 1);
-      break;
-    case DIGIT1: case DIGIT2: case DIGIT3: case DIGIT4: {
-      const int shift_amt = (4 - cursor) * 4;
-      int nib = (seed >> shift_amt) & 0xf;
-      nib = constrain(nib + direction, 0, 0xF);
-      seed = (seed & ~(0xF << shift_amt)) | (nib << shift_amt);
-      dirty = true;
-      break;
-    }
-    case DENS_A:
-      dens_enc[0] = constrain(dens_enc[0] + direction, 0, 14);
-      break;
-    case DENS_B:
-      dens_enc[1] = constrain(dens_enc[1] + direction, 0, 14);
-      break;
-    case LENGTH:
-      num_steps = constrain(num_steps + direction, 1, TD_MAX_STEPS);
-      break;
-    case TIES:
-      ties = !ties;
-      break;
-    }
-  }
+  uint64_t OnDataRequest();
 
-  uint64_t OnDataRequest() {
-    uint64_t data = 0;
-    Pack(data, PackLocation { 0, 1 }, lock_seed);
-    Pack(data, PackLocation { 1, 1 }, ties);
-    Pack(data, PackLocation { 12, 4 }, dens_enc[0]);
-    Pack(data, PackLocation { 16, 16 }, seed);
-    Pack(data, PackLocation { 40, 5 }, num_steps - 1);
-    Pack(data, PackLocation { 48, 4 }, dens_enc[1]);
-    return data;
-  }
-
-  void OnDataReceive(uint64_t data) {
-    lock_seed = Unpack(data, PackLocation { 0, 1 });
-    ties = Unpack(data, PackLocation { 1, 1 });
-    dens_enc[0] = constrain((int)Unpack(data, PackLocation { 12, 4 }), 0, 14);
-    seed = Unpack(data, PackLocation { 16, 16 });
-    num_steps = Unpack(data, PackLocation { 40, 5 }) + 1;
-    dens_enc[1] = constrain((int)Unpack(data, PackLocation { 48, 4 }), 0, 14);
-    density[0] = dens_enc[0];
-    density[1] = dens_enc[1];
-    regenerate();
-    step = 0;
-    reset_flag = true;
-  }
+  void OnDataReceive(uint64_t data);
 
 protected:
-  void SetHelp() {
-    //                    "-------" <-- Label size guide
-    help[HELP_DIGITAL1] = "Clock";
-    help[HELP_DIGITAL2] = "Regen";
-    help[HELP_CV1]      = "Dens A";
-    help[HELP_CV2]      = "Dens B";
-    help[HELP_OUT1]     = "Trig A";
-    help[HELP_OUT2]     = "Trig B";
-    help[HELP_EXTRA1]   = "";
-    help[HELP_EXTRA2]   = "Ties: 303 slide gaps";
-  }
+  void SetHelp();
 
 private:
   int cursor = 0;
@@ -226,53 +145,155 @@ private:
     dirty = false;
   }
 
-  void DrawRow(int v, int y0) {
-    for (int i = 0; i < num_steps; i++) {
-      const int x = 1 + (i % 16) * 4;
-      const int y = y0 + (i / 16) * 4;
-      if (td_bit(gates[v], i)) gfxRect(x, y, 3, 3);
-      else gfxPixel(x + 1, y + 1);
-      if (i == step) gfxFrame(x - 1, y - 1, 5, 5);
-    }
-  }
+  void DrawRow(int v, int y0);
 
-  void DrawGraphics() {
-    gfxIcon(4, 15, FAVORITE_ICON);
-    gfxIcon(15, 15, lock_seed ? LOCK_ICON : RANDOM_ICON);
-
-    gfxPos(25, 15);
-    for (int i = 3; i >= 0; --i) {
-      const int nib = (seed >> (i * 4)) & 0xF;
-      if (nib <= 9) gfxPrint(nib);
-      else {
-        char sz[2] = { char('a' + nib - 10), 0 };
-        gfxPrint(static_cast<const char*>(sz));
-      }
-    }
-
-    // Densities, shown as -7..+7 magnitude like TB-3PO
-    gfxPrint(1, 25, "A");
-    if (density[0] < 7) gfxPrint(9, 25, "-");
-    gfxPrint(15, 25, abs((int)density[0] - 7));
-    gfxPrint(33, 25, "B");
-    if (density[1] < 7) gfxPrint(41, 25, "-");
-    gfxPrint(47, 25, abs((int)density[1] - 7));
-
-    DrawRow(0, 36);
-    DrawRow(1, 46);
-
-    gfxPrint(1, 56, num_steps);
-    gfxPrint(" steps");
-    if (ties) gfxPrint(52, 56, "T");
-
-    switch (cursor) {
-    case LOCK_SEED: gfxCursor(14, 23, lock_seed ? 11 : 36, "Seed"); break;
-    case DIGIT1: case DIGIT2: case DIGIT3: case DIGIT4:
-      gfxCursor(25 + 6 * (cursor - 1), 23, 7); break;
-    case DENS_A: gfxCursor(1, 33, 26); break;
-    case DENS_B: gfxCursor(33, 33, 26); break;
-    case LENGTH: gfxCursor(1, 64, 11); break;
-    case TIES:   gfxCursor(52, 64, 7); break;
-    }
-  }
+  void DrawGraphics();
 };
+
+// Rarely-run code lives in flash to conserve RAM1 (see Boilerplate.h)
+FLASHMEM void TB3PODrums::Start() {
+  lock_seed = 0;
+  ties = true;
+  num_steps = 16;
+  dens_enc[0] = 10; // 0..14, treated as -7..+7
+  dens_enc[1] = 9;
+  held[0] = held[1] = false;
+  Reset();
+  regenerate();
+}
+
+FLASHMEM void TB3PODrums::View() { DrawGraphics(); }
+
+FLASHMEM void TB3PODrums::OnButtonPress() {
+  if (cursor == TIES) ties = !ties;
+  else CursorToggle();
+}
+
+FLASHMEM void TB3PODrums::AuxButton() {
+  if (cursor == LOCK_SEED) Reset();
+  CancelEdit();
+}
+
+FLASHMEM void TB3PODrums::OnEncoderMove(int direction) {
+  if (!EditMode()) {
+    MoveCursor(cursor, direction, MAX_CURSOR);
+    if (!lock_seed && cursor == DIGIT1) cursor = DENS_A;
+    if (!lock_seed && cursor == DIGIT4) cursor = LOCK_SEED;
+    return;
+  }
+
+  switch (cursor) {
+  case LOCK_SEED:
+    lock_seed += direction;
+    if (lock_seed > 1 || lock_seed < 0) Reset();
+    lock_seed = constrain(lock_seed, 0, 1);
+    break;
+  case DIGIT1: case DIGIT2: case DIGIT3: case DIGIT4: {
+    const int shift_amt = (4 - cursor) * 4;
+    int nib = (seed >> shift_amt) & 0xf;
+    nib = constrain(nib + direction, 0, 0xF);
+    seed = (seed & ~(0xF << shift_amt)) | (nib << shift_amt);
+    dirty = true;
+    break;
+  }
+  case DENS_A:
+    dens_enc[0] = constrain(dens_enc[0] + direction, 0, 14);
+    break;
+  case DENS_B:
+    dens_enc[1] = constrain(dens_enc[1] + direction, 0, 14);
+    break;
+  case LENGTH:
+    num_steps = constrain(num_steps + direction, 1, TD_MAX_STEPS);
+    break;
+  case TIES:
+    ties = !ties;
+    break;
+  }
+}
+
+FLASHMEM uint64_t TB3PODrums::OnDataRequest() {
+  uint64_t data = 0;
+  Pack(data, PackLocation { 0, 1 }, lock_seed);
+  Pack(data, PackLocation { 1, 1 }, ties);
+  Pack(data, PackLocation { 12, 4 }, dens_enc[0]);
+  Pack(data, PackLocation { 16, 16 }, seed);
+  Pack(data, PackLocation { 40, 5 }, num_steps - 1);
+  Pack(data, PackLocation { 48, 4 }, dens_enc[1]);
+  return data;
+}
+
+FLASHMEM void TB3PODrums::OnDataReceive(uint64_t data) {
+  lock_seed = Unpack(data, PackLocation { 0, 1 });
+  ties = Unpack(data, PackLocation { 1, 1 });
+  dens_enc[0] = constrain((int)Unpack(data, PackLocation { 12, 4 }), 0, 14);
+  seed = Unpack(data, PackLocation { 16, 16 });
+  num_steps = Unpack(data, PackLocation { 40, 5 }) + 1;
+  dens_enc[1] = constrain((int)Unpack(data, PackLocation { 48, 4 }), 0, 14);
+  density[0] = dens_enc[0];
+  density[1] = dens_enc[1];
+  regenerate();
+  step = 0;
+  reset_flag = true;
+}
+
+FLASHMEM void TB3PODrums::SetHelp() {
+  //                    "-------" <-- Label size guide
+  help[HELP_DIGITAL1] = "Clock";
+  help[HELP_DIGITAL2] = "Regen";
+  help[HELP_CV1]      = "Dens A";
+  help[HELP_CV2]      = "Dens B";
+  help[HELP_OUT1]     = "Trig A";
+  help[HELP_OUT2]     = "Trig B";
+  help[HELP_EXTRA1]   = "";
+  help[HELP_EXTRA2]   = "Ties: 303 slide gaps";
+}
+
+FLASHMEM __attribute__((noinline)) void TB3PODrums::DrawRow(int v, int y0) {
+  for (int i = 0; i < num_steps; i++) {
+    const int x = 1 + (i % 16) * 4;
+    const int y = y0 + (i / 16) * 4;
+    if (td_bit(gates[v], i)) gfxRect(x, y, 3, 3);
+    else gfxPixel(x + 1, y + 1);
+    if (i == step) gfxFrame(x - 1, y - 1, 5, 5);
+  }
+}
+
+FLASHMEM __attribute__((noinline)) void TB3PODrums::DrawGraphics() {
+  gfxIcon(4, 15, FAVORITE_ICON);
+  gfxIcon(15, 15, lock_seed ? LOCK_ICON : RANDOM_ICON);
+
+  gfxPos(25, 15);
+  for (int i = 3; i >= 0; --i) {
+    const int nib = (seed >> (i * 4)) & 0xF;
+    if (nib <= 9) gfxPrint(nib);
+    else {
+      char sz[2] = { char('a' + nib - 10), 0 };
+      gfxPrint(static_cast<const char*>(sz));
+    }
+  }
+
+  // Densities, shown as -7..+7 magnitude like TB-3PO
+  gfxPrint(1, 25, "A");
+  if (density[0] < 7) gfxPrint(9, 25, "-");
+  gfxPrint(15, 25, abs((int)density[0] - 7));
+  gfxPrint(33, 25, "B");
+  if (density[1] < 7) gfxPrint(41, 25, "-");
+  gfxPrint(47, 25, abs((int)density[1] - 7));
+
+  DrawRow(0, 36);
+  DrawRow(1, 46);
+
+  gfxPrint(1, 56, num_steps);
+  gfxPrint(" steps");
+  if (ties) gfxPrint(52, 56, "T");
+
+  switch (cursor) {
+  case LOCK_SEED: gfxCursor(14, 23, lock_seed ? 11 : 36, "Seed"); break;
+  case DIGIT1: case DIGIT2: case DIGIT3: case DIGIT4:
+    gfxCursor(25 + 6 * (cursor - 1), 23, 7); break;
+  case DENS_A: gfxCursor(1, 33, 26); break;
+  case DENS_B: gfxCursor(33, 33, 26); break;
+  case LENGTH: gfxCursor(1, 64, 11); break;
+  case TIES:   gfxCursor(52, 64, 7); break;
+  }
+}
