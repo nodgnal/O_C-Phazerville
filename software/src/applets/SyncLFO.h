@@ -49,8 +49,8 @@ static const uint8_t kSyncLfoAD[8] PROGMEM = { 1, 2, 3, 4, 6, 8, 12, 16 };
 
 // Sync rates: cycle length in beats = num / den. Index 0 is the slowest.
 struct SyncLfoRate { uint8_t num; uint8_t den; };
-static const SyncLfoRate kSyncLfoRates[15] PROGMEM = {
-  {16, 1}, {12, 1}, {8, 1}, {6, 1}, {4, 1}, {3, 1}, {2, 1}, {1, 1},
+static const SyncLfoRate kSyncLfoRates[16] PROGMEM = {
+  {32, 1}, {16, 1}, {12, 1}, {8, 1}, {6, 1}, {4, 1}, {3, 1}, {2, 1}, {1, 1},
   {1, 2}, {1, 3}, {1, 4}, {1, 6}, {1, 8}, {1, 12}, {1, 16}
 };
 // Free rates: cycle length in milliseconds. Index 0 is the slowest.
@@ -141,7 +141,7 @@ private:
 
   // ---- saved settings (64 bits in total, see OnDataRequest) ----
   uint8_t wave[2] = {W_SIN, W_TRI};
-  uint8_t rate[2] = {7, 4};      // index into the sync or free table
+  uint8_t rate[2] = {8, 5};      // index into the sync or free table
   uint8_t level_i[2] = {20, 20}; // 0..20 -> -100%..+100% in 10% steps
   uint8_t offset_i[2] = {10, 10};
   uint8_t prob_i[2] = {0, 0};    // 0..5 -> 0%..100% in 20% steps
@@ -198,7 +198,7 @@ private:
     NewSample(ch);
   }
 
-  static SyncLfoRate SyncRateAt(int idx) { return kSyncLfoRates[Clamp(idx, 0, 14)]; }
+  static SyncLfoRate SyncRateAt(int idx) { return kSyncLfoRates[Clamp(idx, 0, 15)]; }
 
   uint32_t SyncPeriod() const {
     uint32_t p = period_meas;
@@ -358,8 +358,8 @@ private:
 // ===================== everything below lives in flash =====================
 
 static const char *const kSyncLfoWaveNames[7] = {"Sin", "Tri", "Up", "Dn", "Sqr", "S&H", "Rnd"};
-static const char *const kSyncLfoSyncLabels[15] = {
-  "16", "12", "8", "6", "4", "3", "2", "1", "1/2", "1/3", "1/4", "1/6", "1/8", "1/12", "1/16"
+static const char *const kSyncLfoSyncLabels[16] = {
+  "32", "16", "12", "8", "6", "4", "3", "2", "1", "1/2", "1/3", "1/4", "1/6", "1/8", "1/12", "1/16"
 };
 static const char *const kSyncLfoFreeLabels[12] = {
   "16s", "8s", "4s", "2s", "1s", "500m", "250m", "125m", "62m", "31m", "16m", "8m"
@@ -405,8 +405,8 @@ FLASHMEM void SyncLFO::OnEncoderMove(int direction) {
   switch (cursor) {
   case C_WAVE_A: wave[0] = Clamp(wave[0] + direction, 0, W_LAST); break;
   case C_WAVE_B: wave[1] = Clamp(wave[1] + direction, 0, W_LAST); break;
-  case C_RATE_A: rate[0] = Clamp(rate[0] + direction, 0, sync_mode ? 14 : 11); break;
-  case C_RATE_B: rate[1] = Clamp(rate[1] + direction, 0, sync_mode ? 14 : 11); break;
+  case C_RATE_A: rate[0] = Clamp(rate[0] + direction, 0, sync_mode ? 15 : 11); break;
+  case C_RATE_B: rate[1] = Clamp(rate[1] + direction, 0, sync_mode ? 15 : 11); break;
   case C_LEVEL_A: level_i[0] = Clamp(level_i[0] + direction, 0, 20); break;
   case C_LEVEL_B: level_i[1] = Clamp(level_i[1] + direction, 0, 20); break;
   case C_OFFSET_A: offset_i[0] = Clamp(offset_i[0] + direction, 0, 20); break;
@@ -455,7 +455,7 @@ FLASHMEM void SyncLFO::OnDataReceive(uint64_t data) {
   for (int ch = 0; ch < 2; ++ch) {
     const int base = ch * 26;
     wave[ch] = Clamp(Unpack(data, PackLocation{size_t(base + 0), 3}), 0, W_LAST);
-    rate[ch] = Clamp(Unpack(data, PackLocation{size_t(base + 3), 4}), 0, sync_mode ? 14 : 11);
+    rate[ch] = Clamp(Unpack(data, PackLocation{size_t(base + 3), 4}), 0, sync_mode ? 15 : 11);
     level_i[ch] = Clamp(Unpack(data, PackLocation{size_t(base + 7), 5}), 0, 20);
     offset_i[ch] = Clamp(Unpack(data, PackLocation{size_t(base + 12), 5}), 0, 20);
     prob_i[ch] = Clamp(Unpack(data, PackLocation{size_t(base + 17), 3}), 0, 5);
@@ -470,7 +470,7 @@ FLASHMEM void SyncLFO::OnDataReceive(uint64_t data) {
 }
 
 FLASHMEM const char *SyncLFO::RateLabel(int ch) const {
-  return sync_mode ? kSyncLfoSyncLabels[Clamp(rate[ch], 0, 14)]
+  return sync_mode ? kSyncLfoSyncLabels[Clamp(rate[ch], 0, 15)]
                    : kSyncLfoFreeLabels[Clamp(rate[ch], 0, 11)];
 }
 
