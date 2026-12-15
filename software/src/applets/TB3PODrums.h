@@ -291,15 +291,19 @@ FLASHMEM __attribute__((noinline)) void TB3PODrums::DrawRow(int v, int y0) {
     const int y = y0 + (i / 16) * 4;
     if (td_bit(gates[v], i)) gfxRect(x, y, 3, 3);
     else gfxPixel(x + 1, y + 1);
-    if (i == step[v]) gfxFrame(x - 1, y - 1, 5, 5);
+    if (i == step[v]) gfxFrame(x - 1, y - 1, (x + 4 > 63) ? 4 : 5, 5); // last column: keep the frame on screen
   }
 }
 
 FLASHMEM __attribute__((noinline)) void TB3PODrums::DrawGraphics() {
-  gfxIcon(4, 15, FAVORITE_ICON);
-  gfxIcon(15, 15, lock_seed ? LOCK_ICON : RANDOM_ICON);
+  // Every row is drawn with its cursor underline 8 px below the text. The last underline must stay
+  // inside the 64 px screen: a line at y = 64 wraps round to the top row.
+  static const int kSeedY = 3, kDensY = 14, kRowAY = 26, kRowBY = 36, kLenY = 50;
 
-  gfxPos(25, 15);
+  gfxIcon(4, kSeedY, FAVORITE_ICON);
+  gfxIcon(15, kSeedY, lock_seed ? LOCK_ICON : RANDOM_ICON);
+
+  gfxPos(25, kSeedY);
   for (int i = 3; i >= 0; --i) {
     const int nib = (seed >> (i * 4)) & 0xF;
     if (nib <= 9) gfxPrint(nib);
@@ -308,37 +312,36 @@ FLASHMEM __attribute__((noinline)) void TB3PODrums::DrawGraphics() {
       gfxPrint(static_cast<const char*>(sz));
     }
   }
-
-  // Densities, shown as -7..+7 magnitude like TB-3PO
-  gfxPrint(1, 25, "A");
-  if (density[0] < 7) gfxPrint(9, 25, "-");
-  gfxPrint(15, 25, abs((int)density[0] - 7));
-  gfxPrint(33, 25, "B");
-  if (density[1] < 7) gfxPrint(41, 25, "-");
-  gfxPrint(47, 25, abs((int)density[1] - 7));
-
-  DrawRow(0, 36);
-  DrawRow(1, 46);
-
   if (!lock_seed) {
-    gfxPrint(52, 15, "R");
-    gfxPrint(58, 15, (int)ROLL_VALS[roll_idx]);
+    gfxPrint(52, kSeedY, "R");
+    gfxPrint(58, kSeedY, (int)ROLL_VALS[roll_idx]);
   }
 
-  gfxPrint(1, 56, "A");
-  gfxPrint(7, 56, num_steps[0]);
-  gfxPrint(24, 56, "B");
-  gfxPrint(30, 56, num_steps[1]);
-  if (ties) gfxPrint(48, 56, "T");
+  // Densities, shown as -7..+7 magnitude like TB-3PO
+  gfxPrint(1, kDensY, "A");
+  if (density[0] < 7) gfxPrint(9, kDensY, "-");
+  gfxPrint(15, kDensY, abs((int)density[0] - 7));
+  gfxPrint(33, kDensY, "B");
+  if (density[1] < 7) gfxPrint(41, kDensY, "-");
+  gfxPrint(47, kDensY, abs((int)density[1] - 7));
+
+  DrawRow(0, kRowAY);
+  DrawRow(1, kRowBY);
+
+  gfxPrint(1, kLenY, "A");
+  gfxPrint(7, kLenY, num_steps[0]);
+  gfxPrint(24, kLenY, "B");
+  gfxPrint(30, kLenY, num_steps[1]);
+  if (ties) gfxPrint(48, kLenY, "T");
 
   switch (cursor) {
-  case LOCK_SEED: gfxCursor(14, 23, lock_seed ? 11 : 50, "Seed"); break;
+  case LOCK_SEED: gfxCursor(14, kSeedY + 8, lock_seed ? 11 : 50, "Seed"); break;
   case DIGIT1: case DIGIT2: case DIGIT3: case DIGIT4:
-    gfxCursor(25 + 6 * (cursor - DIGIT1), 23, 7); break;
-  case DENS_A: gfxCursor(1, 33, 26); break;
-  case DENS_B: gfxCursor(33, 33, 26); break;
-  case LEN_A: gfxCursor(1, 64, 18, "Len A"); break;
-  case LEN_B: gfxCursor(24, 64, 18, "Len B"); break;
-  case TIES:  gfxCursor(48, 64, 7); break;
+    gfxCursor(25 + 6 * (cursor - DIGIT1), kSeedY + 8, 7); break;
+  case DENS_A: gfxCursor(1, kDensY + 8, 26); break;
+  case DENS_B: gfxCursor(33, kDensY + 8, 26); break;
+  case LEN_A: gfxCursor(1, kLenY + 8, 18, "Len A"); break;
+  case LEN_B: gfxCursor(24, kLenY + 8, 18, "Len B"); break;
+  case TIES:  gfxCursor(48, kLenY + 8, 7); break;
   }
 }
