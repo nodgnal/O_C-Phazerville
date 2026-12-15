@@ -490,7 +490,7 @@ FLASHMEM void SyncLFO::View() {
     DrawPageScope();
     return;
   }
-  gfxHeader(applet_name(), nullptr, 2, false); // plain name: the icon ran into the first letter
+  gfxHeader("SyncLFO", nullptr, 2, false); // plain name: the icon ran into the first letter. (Not applet_name(): _config.h turns that into a macro.)
   if (cursor < C_SCOPE_SEL) DrawPage1();
   else if (cursor < C_CV1) DrawPage2();
   else DrawPage3();

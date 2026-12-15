@@ -436,7 +436,7 @@ FLASHMEM __attribute__((noinline)) void TB3PODrums::DrawOptions() {
   static const char *const kD2[4] = {"Reset", "Fill", "Roll AB", "Roll B"};
   static const int kY[4] = {15, 27, 39, 51};
 
-  gfxHeader(applet_name(), nullptr, 2, false);
+  gfxHeader("3PO Drums", nullptr, 2, false); // not applet_name(): _config.h turns that into a macro
 
   gfxPrint(1, kY[0], "A: ");
   gfxPrint(kRollA[RollA()]);
