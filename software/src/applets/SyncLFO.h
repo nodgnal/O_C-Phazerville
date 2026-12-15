@@ -64,10 +64,11 @@ public:
     C_WAVE_A, C_RATE_A, C_LEVEL_A, C_OFFSET_A,
     C_WAVE_B, C_RATE_B, C_LEVEL_B, C_OFFSET_B,
     C_PHASE_B, C_MODE,
+    C_SCOPE_SEL, C_SCOPE_WAVE, C_SCOPE_ATT, C_SCOPE_DEC,
     C_PROB_A, C_ATTACK_A, C_DECAY_A,
     C_PROB_B, C_ATTACK_B, C_DECAY_B,
-    C_CV1, C_CV2,
-    MAX_CURSOR = C_CV2
+    C_CV1, C_CV2, C_OPT_MODE, C_OPT_RATE_A, C_OPT_RATE_B, C_OPT_PHASE,
+    MAX_CURSOR = C_OPT_PHASE
   };
 
   enum SyncLFOWave { W_SIN, W_TRI, W_UP, W_DOWN, W_SQR, W_SH, W_RND, W_LAST = W_RND };
@@ -147,6 +148,7 @@ private:
   uint8_t prob_i[2] = {0, 0};    // 0..5 -> 0%..100% in 20% steps
   uint8_t att_i[2] = {0, 0};     // index into kSyncLfoAD
   uint8_t dec_i[2] = {0, 0};
+  uint8_t scope_sel = 0;         // which LFO the scope page edits (0 = A, 1 = B); not saved
   uint8_t phase_i = 0;           // phase offset of B, in 45 degree steps
   bool sync_mode = true;
   uint8_t cv_tgt[2] = {T_NONE, T_NONE};
@@ -351,13 +353,17 @@ private:
   void DrawPage1() const;
   void DrawPage2() const;
   void DrawPage3() const;
-  void DrawScope(int y_top, int y_bot) const;
+  void DrawPageScope() const;
+  void DrawScope(int y_top, int y_bot, int solid) const;
+  int ScopeY(int ch, int x, int mid, int half, uint32_t b_offset) const;
   const char *RateLabel(int ch) const;
 };
 
 // ===================== everything below lives in flash =====================
 
 static const char *const kSyncLfoWaveNames[7] = {"Sin", "Tri", "Up", "Dn", "Sqr", "S&H", "Rnd"};
+// Two letter names for the scope page row (attack and decay can be two digits, so space is tight)
+static const char *const kSyncLfoWaveShort[7] = {"Si", "Tr", "Up", "Dn", "Sq", "SH", "Rn"};
 static const char *const kSyncLfoSyncLabels[16] = {
   "32", "16", "12", "8", "6", "4", "3", "2", "1", "1/2", "1/3", "1/4", "1/6", "1/8", "1/12", "1/16"
 };
@@ -368,13 +374,14 @@ static const char *const kSyncLfoTargetNames[14] = {
   "None", "Rate A", "Rate B", "Lvl A", "Lvl B", "Off A", "Off B",
   "Phase B", "Prob A", "Prob B", "Atk A", "Atk B", "Dcy A", "Dcy B"
 };
-static const char *const kSyncLfoCursorNames[18] = {
+static const char *const kSyncLfoCursorNames[26] = {
   "Wave A", "Rate A", "Level A", "Offset A",
   "Wave B", "Rate B", "Level B", "Offset B",
   "Phase B", "Mode",
+  "LFO", "Wave", "Attack", "Decay",
   "Retrig A", "Attack A", "Decay A",
   "Retrig B", "Attack B", "Decay B",
-  "CV1 To", "CV2 To"
+  "CV1 To", "CV2 To", "Mode", "Rate A", "Rate B", "Phase B"
 };
 
 FLASHMEM void SyncLFO::Start() {
@@ -405,14 +412,18 @@ FLASHMEM void SyncLFO::OnEncoderMove(int direction) {
   switch (cursor) {
   case C_WAVE_A: wave[0] = Clamp(wave[0] + direction, 0, W_LAST); break;
   case C_WAVE_B: wave[1] = Clamp(wave[1] + direction, 0, W_LAST); break;
-  case C_RATE_A: rate[0] = Clamp(rate[0] + direction, 0, sync_mode ? 15 : 11); break;
-  case C_RATE_B: rate[1] = Clamp(rate[1] + direction, 0, sync_mode ? 15 : 11); break;
+  case C_SCOPE_SEL: scope_sel = direction > 0 ? 1 : 0; break;
+  case C_SCOPE_WAVE: wave[scope_sel] = Clamp(wave[scope_sel] + direction, 0, W_LAST); break;
+  case C_SCOPE_ATT: att_i[scope_sel] = Clamp(att_i[scope_sel] + direction, 0, 7); break;
+  case C_SCOPE_DEC: dec_i[scope_sel] = Clamp(dec_i[scope_sel] + direction, 0, 7); break;
+  case C_RATE_A: case C_OPT_RATE_A: rate[0] = Clamp(rate[0] + direction, 0, sync_mode ? 15 : 11); break;
+  case C_RATE_B: case C_OPT_RATE_B: rate[1] = Clamp(rate[1] + direction, 0, sync_mode ? 15 : 11); break;
   case C_LEVEL_A: level_i[0] = Clamp(level_i[0] + direction, 0, 20); break;
   case C_LEVEL_B: level_i[1] = Clamp(level_i[1] + direction, 0, 20); break;
   case C_OFFSET_A: offset_i[0] = Clamp(offset_i[0] + direction, 0, 20); break;
   case C_OFFSET_B: offset_i[1] = Clamp(offset_i[1] + direction, 0, 20); break;
-  case C_PHASE_B: phase_i = (phase_i + direction + 8) & 7; break;
-  case C_MODE:
+  case C_PHASE_B: case C_OPT_PHASE: phase_i = (phase_i + direction + 8) & 7; break;
+  case C_MODE: case C_OPT_MODE:
     sync_mode = !sync_mode;
     if (!sync_mode) {
       rate[0] = Clamp(rate[0], 0, 11);
@@ -475,8 +486,12 @@ FLASHMEM const char *SyncLFO::RateLabel(int ch) const {
 }
 
 FLASHMEM void SyncLFO::View() {
-  gfxHeader();
-  if (cursor < C_PROB_A) DrawPage1();
+  if (cursor >= C_SCOPE_SEL && cursor <= C_SCOPE_DEC) { // full-size scope, no title
+    DrawPageScope();
+    return;
+  }
+  gfxHeader(applet_name(), nullptr, 2, false); // plain name: the icon ran into the first letter
+  if (cursor < C_SCOPE_SEL) DrawPage1();
   else if (cursor < C_CV1) DrawPage2();
   else DrawPage3();
 }
@@ -534,7 +549,7 @@ FLASHMEM void SyncLFO::DrawPage2() const {
     gfxPrint(x, kRowY[1], int(kSyncLfoAD[att_i[ch] & 7]));
     gfxPrint(x, kRowY[2], int(kSyncLfoAD[dec_i[ch] & 7]));
   }
-  DrawScope(46, 62);
+  DrawScope(46, 62, 0);
 
   const char *label = kSyncLfoCursorNames[cursor];
   switch (cursor) {
@@ -549,36 +564,82 @@ FLASHMEM void SyncLFO::DrawPage2() const {
 
 // Page 3: what CV 1 and CV 2 control, plus a scope
 FLASHMEM void SyncLFO::DrawPage3() const {
-  gfxPrint(0, 19, "C1");
-  gfxPrint(14, 19, kSyncLfoTargetNames[Clamp(cv_tgt[0], 0, T_LAST)]);
-  gfxPrint(0, 29, "C2");
-  gfxPrint(14, 29, kSyncLfoTargetNames[Clamp(cv_tgt[1], 0, T_LAST)]);
-  DrawScope(40, 62);
+  // Options page: CV destinations plus the timing settings (repeated from page 1, same values)
+  static const int kRowY[5] = {12, 22, 32, 42, 52};
+  static const int kColX[2] = {14, 40};
+  gfxPrint(0, kRowY[0], "C1");
+  gfxPrint(14, kRowY[0], kSyncLfoTargetNames[Clamp(cv_tgt[0], 0, T_LAST)]);
+  gfxPrint(0, kRowY[1], "C2");
+  gfxPrint(14, kRowY[1], kSyncLfoTargetNames[Clamp(cv_tgt[1], 0, T_LAST)]);
+  gfxPrint(0, kRowY[2], "Md");
+  gfxPrint(14, kRowY[2], sync_mode ? "SYN" : "FRE");
+  gfxPrint(0, kRowY[3], "Rt");
+  gfxPrint(kColX[0], kRowY[3], RateLabel(0));
+  gfxPrint(kColX[1], kRowY[3], RateLabel(1));
+  gfxPrint(0, kRowY[4], "Ph");
+  gfxPrint(14, kRowY[4], int(phase_i) * 45);
 
   const char *label = kSyncLfoCursorNames[cursor];
-  if (cursor == C_CV1) gfxCursor(14, 27, 42, label);
-  if (cursor == C_CV2) gfxCursor(14, 37, 42, label);
+  switch (cursor) {
+  case C_CV1:        gfxCursor(14, kRowY[0] + 8, 42, label); break;
+  case C_CV2:        gfxCursor(14, kRowY[1] + 8, 42, label); break;
+  case C_OPT_MODE:   gfxCursor(14, kRowY[2] + 8, 18, label); break;
+  case C_OPT_RATE_A: gfxCursor(kColX[0], kRowY[3] + 8, 24, label); break;
+  case C_OPT_RATE_B: gfxCursor(kColX[1], kRowY[3] + 8, 24, label); break;
+  case C_OPT_PHASE:  gfxCursor(14, kRowY[4] + 8, 20, label); break;
+  }
 }
 
-// One cycle of each LFO: A is a solid line, B is dotted. Small bars show where each one is now.
-FLASHMEM void SyncLFO::DrawScope(int y_top, int y_bot) const {
+// Scope page: no title. One row on top: WA/WB picks the LFO, then its wave, attack and decay.
+// The picked LFO is drawn as a solid line, the other one dotted.
+FLASHMEM void SyncLFO::DrawPageScope() const {
+  const int ch = scope_sel & 1;
+  const int at = kSyncLfoAD[att_i[ch] & 7];
+  const int dc = kSyncLfoAD[dec_i[ch] & 7];
+  const int wa_w = (at > 9 ? 3 : 2) * 6 - 1; // ink width of "A3" or "A16"
+  const int dc_w = (dc > 9 ? 3 : 2) * 6 - 1;
+
+  gfxPrint(0, 1, "W");
+  gfxPrint(6, 1, ch ? "B" : "A");
+  gfxPrint(14, 1, kSyncLfoWaveShort[Clamp(wave[ch], 0, W_LAST)]);
+  gfxPrint(28, 1, "A");
+  gfxPrint(at);
+  gfxPrint(46, 1, "D");
+  gfxPrint(dc);
+
+  for (int x = 0; x < 64; x += 4) gfxPixel(x, 38); // centre line
+  DrawScope(14, 62, ch);
+
+  const char *label = kSyncLfoCursorNames[cursor];
+  switch (cursor) {
+  case C_SCOPE_SEL:  gfxCursor(0, 9, 11, label); break;
+  case C_SCOPE_WAVE: gfxCursor(14, 9, 11, label); break;
+  case C_SCOPE_ATT:  gfxCursor(28, 9, wa_w, label); break;
+  case C_SCOPE_DEC:  gfxCursor(46, 9, dc_w, label); break;
+  }
+}
+
+// y position of one LFO at column x (B is shifted by its phase offset)
+FLASHMEM int SyncLFO::ScopeY(int ch, int x, int mid, int half, uint32_t b_offset) const {
+  const int p16 = x * 1024 + (ch ? int(b_offset >> 16) : 0);
+  const int w = Shape(wave[ch], p16, AttackShare(ch), sh_prev[ch], sh_cur[ch]);
+  return mid - (Clamp(Total(ch, w), -32767, 32767) * half) / 32767;
+}
+
+// One cycle of each LFO. The "solid" one is a line, the other is dotted.
+// Small bars show where each one is now.
+FLASHMEM void SyncLFO::DrawScope(int y_top, int y_bot, int solid) const {
   const int mid = (y_top + y_bot) / 2;
   const int half = (y_bot - y_top) / 2;
   const uint32_t b_offset = PhaseOffsetB();
+  const int dotted = 1 - solid;
   int prev_y = mid;
 
   for (int x = 0; x < 64; ++x) {
-    const int p16 = x * 1024;
-    const int wa = Shape(wave[0], p16, AttackShare(0), sh_prev[0], sh_cur[0]);
-    const int ya = mid - (Clamp(Total(0, wa), -32767, 32767) * half) / 32767;
-    if (x > 0) gfxLine(x - 1, prev_y, x, ya);
-    prev_y = ya;
-
-    if ((x & 1) == 0) {
-      const int wb = Shape(wave[1], p16 + int(b_offset >> 16), AttackShare(1), sh_prev[1], sh_cur[1]);
-      const int yb = mid - (Clamp(Total(1, wb), -32767, 32767) * half) / 32767;
-      gfxPixel(x, yb);
-    }
+    const int ys = ScopeY(solid, x, mid, half, b_offset);
+    if (x > 0) gfxLine(x - 1, prev_y, x, ys);
+    prev_y = ys;
+    if ((x & 1) == 0) gfxPixel(x, ScopeY(dotted, x, mid, half, b_offset));
   }
 
   const int xa = int(phase[0] >> 26);
