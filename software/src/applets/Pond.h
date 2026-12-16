@@ -5,7 +5,7 @@
 // under it can shift the octave. Raindrops that hit a plant fire an accent. A fish swims and now and
 // then jumps out of the water (trigger + CV). The sun (major) and moon (minor) choose the scale.
 //
-// Digital 1: make a raindrop    Digital 2: make the fish jump
+// Digital 1: make a raindrop (or, with Qnt on, the clock that raindrops wait for)    Digital 2: make the fish jump
 // CV 1 / CV 2: assignable (Time, Rain, Wind, Jump)
 // Out 1 / Out 2: assignable (pitch, drop, plant, fish, fish CV, cloud cover CV)
 //
@@ -36,10 +36,13 @@ static const char *const kPondSpeedLbl[16] PROGMEM = {
 static const uint8_t kPondMood[5][2] PROGMEM = { {6, 11}, {15, 16}, {9, 8}, {10, 7}, {13, 14} };
 static const char *const kPondMoodLbl[5] PROGMEM = { "Maj", "Pent", "Lyd", "Mix", "Blue" };
 
-static const char *const kPondLabel[16] PROGMEM = {
-  "Time", "Rain", "Wind", "Cld", "Sky", "Mood", "Root", "Rng",
-  "Oct", "Deep", "Jump", "Out1", "Out2", "CV1", "CV2", "Sync"
+static const char *const kPondLabel[18] PROGMEM = {
+  "Time", "Rain", "Wind", "Cld", "Sky", "Mood", "Tight", "Root", "Rng",
+  "Oct", "Deep", "Jump", "Out1", "Out2", "CV1", "CV2", "Sync", "Qnt"
 };
+// Tight: chance (percent) that a landing note is pulled to the nearest chord tone (root, 3rd, 5th)
+static const uint8_t kPondTightPct[5] PROGMEM = { 0, 25, 50, 75, 100 };
+static const char *const kPondTightLbl[5] PROGMEM = { "Off", "25%", "50%", "75%", "Max" };
 static const char *const kPondSkyLbl[3] PROGMEM = { "Sun", "Moon", "Cyc" };
 static const char *const kPondOutLbl[6] PROGMEM = { "Ptch", "Drop", "Plnt", "Fish", "FshV", "Cld" };
 static const char *const kPondCvLbl[5] PROGMEM = { "Off", "Time", "Rain", "Wind", "Jump" };
@@ -66,9 +69,9 @@ static const uint8_t kPondStar[10][2] PROGMEM = {
 class Pond : public HemisphereApplet {
 public:
   enum PondCursor {
-    C_TIME, C_RAIN, C_WIND, C_CLOUDS, C_SKY, C_MOOD, C_ROOT, C_RANGE,
-    C_OCT, C_DEEP, C_JUMP, C_OUT1, C_OUT2, C_CV1, C_CV2, C_SYNC,
-    MAX_CURSOR = C_SYNC
+    C_TIME, C_RAIN, C_WIND, C_CLOUDS, C_SKY, C_MOOD, C_TIGHT, C_ROOT, C_RANGE,
+    C_OCT, C_DEEP, C_JUMP, C_OUT1, C_OUT2, C_CV1, C_CV2, C_SYNC, C_QNT,
+    MAX_CURSOR = C_QNT
   };
   enum PondSky { SKY_SUN, SKY_MOON, SKY_CYCLE };
   enum PondOut { O_PITCH, O_DROP, O_PLANT, O_FISH, O_FISHCV, O_CLOUDCV, O_LAST = O_CLOUDCV };
@@ -93,7 +96,10 @@ public:
   void OnDataReceive(uint64_t data);
 
   void Controller() {
-    if (Clock(0)) ManualDrop();
+    if (Clock(0)) {
+      if (qnt_on) ReleasePending(); // Qnt on: Digital 1 is the clock that held notes wait for
+      else ManualDrop();
+    }
     if (Clock(1)) ForceJump();
 
     if (++tick >= kTickDiv) {
@@ -127,7 +133,8 @@ private:
   uint8_t wind_i = 6;    // 0..10 -> -5..+5
   uint8_t clouds_n = 2;  // 0..3
   uint8_t sky_mode = SKY_CYCLE;
-  uint8_t mood = 0;      // 0..4
+  uint8_t mood = 1;      // 0..4 (starts on the pentatonic pair: hard to play a wrong note)
+  uint8_t tight_i = 2;   // 0..4: how often a note is pulled to a chord tone (see kPondTightPct)
   uint8_t root = 0;      // 0..11
   uint8_t range_i = 1;   // 0..3 -> 1..4 octaves across the pond
   uint8_t base_oct = 1;  // 0..4 volts for the lowest note
@@ -136,6 +143,7 @@ private:
   uint8_t out_src[2] = {O_PITCH, O_DROP};
   uint8_t cv_tgt[2] = {CV_OFF, CV_OFF};
   uint8_t sync_on = 0;
+  uint8_t qnt_on = 0;    // 1: notes and triggers wait for the next Digital 1 clock
 
   // ---- values after CV modulation ----
   uint8_t time_m = 7, rain_m = 4, jump_m = 5;
@@ -163,6 +171,8 @@ private:
   int cloud_cv = 0;
   bool trig_drop = false, trig_plant = false, trig_fish = false;
   int applied_scale = -1, applied_root = -1;
+  bool pend_note = false, pend_plant = false; // landings waiting for the clock (Qnt on)
+  int pend_pitch = 0;
   uint32_t rng = 1;
 
   bool full_ = false; // drawing the full-screen version?
@@ -237,6 +247,31 @@ private:
     }
   }
 
+  // Qnt: let the held note and triggers out on the clock (several landings between clocks give one note, the last)
+  void ReleasePending() {
+    if (!pend_note) return;
+    last_pitch = pend_pitch;
+    trig_drop = true;
+    if (pend_plant) trig_plant = true;
+    pend_note = pend_plant = false;
+  }
+
+  // Tight: move note n (a scale degree counted from the root) to the nearest chord tone (root, minor/major 3rd, 5th),
+  // looking up to two degrees either way. Notes that are already chord tones stay.
+  int Tighten(int n, int steps) {
+    if ((NextRand() % 100u) >= uint32_t(kPondTightPct[tight_i])) return n;
+    const int root_p = QuantizerLookup(0, 64);
+    for (int d = 0; d <= 2; ++d) {
+      for (int s = 0; s < 2; ++s) {
+        const int k = s ? n + d : n - d;
+        if (k < 0 || k >= steps) continue;
+        const int semi = (((QuantizerLookup(0, 64 + k) - root_p) / 128) % 12 + 12) % 12;
+        if (semi == 0 || semi == 3 || semi == 4 || semi == 7) return k;
+      }
+    }
+    return n;
+  }
+
   void ManualDrop() { NewDrop(4 + int(NextRand() % 120u), kTop + 2); }
 
   void ForceJump() {
@@ -255,7 +290,8 @@ private:
     ApplyScale();
     const int n_oct = OC::Scales::GetScale(applied_scale).num_notes;
     const int steps = n_oct * (range_i + 1);
-    const int n = (x * steps) >> 7;
+    int n = (x * steps) >> 7;
+    if (tight_i) n = Tighten(n, steps);
     const int depth = kPondFloor[x];
     const int band = ((depth - 9) * 3) / 7;               // 0 shallow .. 2 deep
     const int oct = base_oct + (2 - band) * deep_i;      // shallow water rings higher
@@ -263,12 +299,12 @@ private:
     // keep it inside the output range by folding whole octaves (the note stays in key)
     while (pitch > HEMISPHERE_MAX_CV) pitch -= ONE_OCTAVE;
     while (pitch < 0) pitch += ONE_OCTAVE;
-    last_pitch = pitch;
-    trig_drop = true;
+    if (qnt_on) { pend_pitch = pitch; pend_note = true; }
+    else { last_pitch = pitch; trig_drop = true; }
     NewRipple(x);
     for (int p = 0; p < 5; ++p) {
       if (abs(x - int(kPondPlantX[p])) <= kPondPlantR[p]) {
-        trig_plant = true;
+        if (qnt_on) pend_plant = true; else trig_plant = true;
         shake[p] = 40;
       }
     }
@@ -388,7 +424,7 @@ FLASHMEM void Pond::Start() {
 
 FLASHMEM void Pond::SetHelp() {
   //                    "-------" <-- Label size guide
-  help[HELP_DIGITAL1] = "Drop";
+  help[HELP_DIGITAL1] = qnt_on ? "Clock" : "Drop";
   help[HELP_DIGITAL2] = "Jump";
   help[HELP_CV1]      = kPondCvLbl[cv_tgt[0]];
   help[HELP_CV2]      = kPondCvLbl[cv_tgt[1]];
@@ -410,6 +446,7 @@ FLASHMEM void Pond::OnEncoderMove(int direction) {
   case C_CLOUDS: clouds_n = Clamp(clouds_n + direction, 0, 3); break;
   case C_SKY: sky_mode = Clamp(sky_mode + direction, 0, SKY_CYCLE); break;
   case C_MOOD: mood = Clamp(mood + direction, 0, 4); break;
+  case C_TIGHT: tight_i = Clamp(tight_i + direction, 0, 4); break;
   case C_ROOT: root = Clamp(root + direction, 0, 11); break;
   case C_RANGE: range_i = Clamp(range_i + direction, 0, 3); break;
   case C_OCT: base_oct = Clamp(base_oct + direction, 0, 4); break;
@@ -420,10 +457,11 @@ FLASHMEM void Pond::OnEncoderMove(int direction) {
   case C_CV1: cv_tgt[0] = Clamp(cv_tgt[0] + direction, 0, CV_LAST); break;
   case C_CV2: cv_tgt[1] = Clamp(cv_tgt[1] + direction, 0, CV_LAST); break;
   case C_SYNC: sync_on = sync_on ? 0 : 1; break;
+  case C_QNT: qnt_on = qnt_on ? 0 : 1; pend_note = pend_plant = false; break;
   }
 }
 
-// 47 of the 64 bits are used.
+// 51 of the 64 bits are used.
 FLASHMEM uint64_t Pond::OnDataRequest() {
   uint64_t data = 0;
   Pack(data, PackLocation{0, 4}, time_i);
@@ -442,6 +480,8 @@ FLASHMEM uint64_t Pond::OnDataRequest() {
   Pack(data, PackLocation{40, 3}, cv_tgt[0]);
   Pack(data, PackLocation{43, 3}, cv_tgt[1]);
   Pack(data, PackLocation{46, 1}, sync_on);
+  Pack(data, PackLocation{47, 3}, tight_i);
+  Pack(data, PackLocation{50, 1}, qnt_on);
   return data;
 }
 
@@ -462,6 +502,9 @@ FLASHMEM void Pond::OnDataReceive(uint64_t data) {
   cv_tgt[0] = Clamp(Unpack(data, PackLocation{40, 3}), 0, CV_LAST);
   cv_tgt[1] = Clamp(Unpack(data, PackLocation{43, 3}), 0, CV_LAST);
   sync_on = Unpack(data, PackLocation{46, 1}) ? 1 : 0;
+  tight_i = Clamp(Unpack(data, PackLocation{47, 3}), 0, 4);
+  qnt_on = Unpack(data, PackLocation{50, 1}) ? 1 : 0;
+  pend_note = pend_plant = false;
   cursor = Clamp(cursor, 0, MAX_CURSOR);
   applied_scale = -1; // re-send the scale to the quantizer
   time_m = time_i; rain_m = rain_i; jump_m = jump_i; wind_m = int8_t(wind_i) - 5;
@@ -480,6 +523,8 @@ FLASHMEM void Pond::ValueStr(int c, char *buf) const {
   case C_CV1: s = kPondCvLbl[cv_tgt[0]]; break;
   case C_CV2: s = kPondCvLbl[cv_tgt[1]]; break;
   case C_SYNC: s = sync_on ? "On" : "Off"; break;
+  case C_QNT: s = qnt_on ? "On" : "Off"; break;
+  case C_TIGHT: s = kPondTightLbl[tight_i]; break;
   default: break;
   }
   if (s[0]) {
