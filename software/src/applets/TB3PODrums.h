@@ -383,6 +383,8 @@ FLASHMEM __attribute__((noinline)) void TB3PODrums::DrawGraphics() {
   // inside the 64 px screen: a line at y = 64 wraps round to the top row.
   static const int kSeedY = 3, kDensY = 14, kRowAY = 26, kRowBY = 36, kLenY = 50;
 
+  gfxClear(0, 0, 64, 11); // BaseView already drew the title and underline: wipe them, this page uses the top rows itself
+
   gfxIcon(4, kSeedY, FAVORITE_ICON);
   gfxIcon(15, kSeedY, lock_seed ? LOCK_ICON : RANDOM_ICON);
 

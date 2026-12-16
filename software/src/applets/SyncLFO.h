@@ -593,6 +593,7 @@ FLASHMEM void SyncLFO::DrawPage3() const {
 // Scope page: no title. One row on top: WA/WB picks the LFO, then its wave, attack and decay.
 // The picked LFO is drawn as a solid line, the other one dotted.
 FLASHMEM void SyncLFO::DrawPageScope() const {
+  gfxClear(0, 0, 64, 11); // BaseView already drew the title and its underline: wipe them, this page uses the top row itself
   const int ch = scope_sel & 1;
   const int at = kSyncLfoAD[att_i[ch] & 7];
   const int dc = kSyncLfoAD[dec_i[ch] & 7];

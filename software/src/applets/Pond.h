@@ -1,0 +1,694 @@
+// Pond: a generative rain-pond for Ornament & Crime / Phazerville (Hemisphere).
+//
+// Clouds drift across the sky and rain on a pond. Each raindrop that lands makes a ripple and
+// plays a note: where it lands (left to right) picks the note from a scale, and the water depth
+// under it can shift the octave. Raindrops that hit a plant fire an accent. A fish swims and now and
+// then jumps out of the water (trigger + CV). The sun (major) and moon (minor) choose the scale.
+//
+// Digital 1: make a raindrop    Digital 2: make the fish jump
+// CV 1 / CV 2: assignable (Time, Rain, Wind, Jump)
+// Out 1 / Out 2: assignable (pitch, drop, plant, fish, fish CV, cloud cover CV)
+//
+// The simulation runs at about 30 steps a second inside Controller (cheap integer maths only).
+// Everything else (drawing, menus, saving) lives in flash (FLASHMEM) to save RAM1.
+//
+// The drawing is done on a 128x64 "scene". Full screen draws it 1:1. The normal half screen
+// draws it at half size above two parameter rows.
+
+// Depth of the pond floor under each column (water line + this = floor row). 9..15.
+static const uint8_t kPondFloor[128] PROGMEM = {
+  9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 13,
+  13, 13, 13, 13, 13, 13, 14, 14, 14, 14, 14, 14, 14, 14, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+  15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 14, 14, 14, 14, 14, 14, 14, 14, 13, 13, 13, 13, 13, 13,
+  13, 12, 12, 12, 12, 12, 12, 11, 11, 11, 11, 11, 11, 10, 10, 10, 10, 10, 10, 10, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9
+};
+
+// Time speed in 1/16ths (16 = x1.0) and its label
+static const uint8_t kPondSpeed[16] PROGMEM = { 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96 };
+static const char *const kPondSpeedLbl[16] PROGMEM = {
+  "x.12", "x.19", "x.25", "x.38", "x.5", "x.62", "x.75", "x1.0",
+  "x1.2", "x1.5", "x2.0", "x2.5", "x3.0", "x4.0", "x5.0", "x6.0"
+};
+
+// Moods: scale for the sun (major-ish) and for the moon (minor-ish), as indices into the
+// firmware scale list (6 Ionian, 11 Aeolian, 15/16 Pentatonic maj/min, 9 Lydian, 8 Phrygian,
+// 10 Mixolydian, 7 Dorian, 13/14 Blues maj/min).
+static const uint8_t kPondMood[5][2] PROGMEM = { {6, 11}, {15, 16}, {9, 8}, {10, 7}, {13, 14} };
+static const char *const kPondMoodLbl[5] PROGMEM = { "Maj", "Pent", "Lyd", "Mix", "Blue" };
+
+static const char *const kPondLabel[16] PROGMEM = {
+  "Time", "Rain", "Wind", "Cld", "Sky", "Mood", "Root", "Rng",
+  "Oct", "Deep", "Jump", "Out1", "Out2", "CV1", "CV2", "Sync"
+};
+static const char *const kPondSkyLbl[3] PROGMEM = { "Sun", "Moon", "Cyc" };
+static const char *const kPondOutLbl[6] PROGMEM = { "Ptch", "Drop", "Plnt", "Fish", "FshV", "Cld" };
+static const char *const kPondCvLbl[5] PROGMEM = { "Off", "Time", "Rain", "Wind", "Jump" };
+static const char *const kPondRootLbl[12] PROGMEM = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+
+// Clouds: width, height of the base line, drift speed per wind step (1/256 px per unit)
+static const uint8_t kPondCloudW[3] PROGMEM = { 34, 22, 28 };
+static const uint8_t kPondCloudY[3] PROGMEM = { 30, 24, 28 };
+static const uint8_t kPondCloudV[3] PROGMEM = { 13, 10, 11 };
+// Plants: x, top row, sway phase (tenths), kind (0 frond, 1 lily, 2 weed), hit radius
+static const uint8_t kPondPlantX[5] PROGMEM = { 12, 36, 64, 90, 112 };
+static const uint8_t kPondPlantTop[5] PROGMEM = { 30, 38, 52, 34, 40 };
+static const uint8_t kPondPlantPh[5] PROGMEM = { 0, 14, 5, 23, 9 };
+static const uint8_t kPondPlantKind[5] PROGMEM = { 0, 1, 2, 0, 1 };
+static const uint8_t kPondPlantR[5] PROGMEM = { 5, 8, 6, 5, 8 };
+// Fish sprites, 13 wide x 5 tall, nose on the left, two tail positions
+static const char *const kPondFishA[5] PROGMEM = { "...####......", ".########..#.", "##.#######.##", ".########..#.", "...####......" };
+static const char *const kPondFishB[5] PROGMEM = { "...####....##", ".########..#.", "##.#######...", ".########..#.", "...####....##" };
+// Stars (night): x, y
+static const uint8_t kPondStar[10][2] PROGMEM = {
+  {10, 20}, {26, 28}, {44, 18}, {58, 26}, {72, 17}, {88, 27}, {101, 19}, {118, 25}, {34, 22}, {82, 22}
+};
+
+class Pond : public HemisphereApplet {
+public:
+  enum PondCursor {
+    C_TIME, C_RAIN, C_WIND, C_CLOUDS, C_SKY, C_MOOD, C_ROOT, C_RANGE,
+    C_OCT, C_DEEP, C_JUMP, C_OUT1, C_OUT2, C_CV1, C_CV2, C_SYNC,
+    MAX_CURSOR = C_SYNC
+  };
+  enum PondSky { SKY_SUN, SKY_MOON, SKY_CYCLE };
+  enum PondOut { O_PITCH, O_DROP, O_PLANT, O_FISH, O_FISHCV, O_CLOUDCV, O_LAST = O_CLOUDCV };
+  enum PondCv { CV_OFF, CV_TIME, CV_RAIN, CV_WIND, CV_JUMP, CV_LAST = CV_JUMP };
+
+  // scene geometry (logical 128x64 canvas)
+  static constexpr int kWater = 44;  // water line row
+  static constexpr int kTop = 14;    // nothing is drawn above this row (header / readout strip)
+  static constexpr int kTickDiv = 555; // Controller ticks per simulation step (about 33 ms)
+  static constexpr int kMaxDrops = 12;
+  static constexpr int kMaxRipples = 10;
+  static constexpr int kJumpLen = 22; // units of simulated time a jump lasts
+
+  const char *applet_name() { return "Pond"; }
+  const uint8_t *applet_icon() { return PhzIcons::speaker; }
+
+  void Start();
+  void View();
+  void DrawFullScreen() override;
+  void OnEncoderMove(int direction);
+  uint64_t OnDataRequest();
+  void OnDataReceive(uint64_t data);
+
+  void Controller() {
+    if (Clock(0)) ManualDrop();
+    if (Clock(1)) ForceJump();
+
+    if (++tick >= kTickDiv) {
+      tick = 0;
+      UpdateMods();
+      Step(StepSize());
+    }
+
+    ForEachChannel(ch) {
+      switch (out_src[ch]) {
+      case O_PITCH: Out(ch, last_pitch); break;
+      case O_DROP: if (trig_drop) ClockOut(ch); break;
+      case O_PLANT: if (trig_plant) ClockOut(ch); break;
+      case O_FISH: if (trig_fish) ClockOut(ch); break;
+      case O_FISHCV: Out(ch, (fish_h * jump_m * 256) / 10); break;
+      case O_CLOUDCV: Out(ch, cloud_cv); break;
+      }
+    }
+    trig_drop = trig_plant = trig_fish = false;
+  }
+
+protected:
+  void SetHelp();
+
+private:
+  int cursor = 0;
+
+  // ---- saved settings (see OnDataRequest) ----
+  uint8_t time_i = 7;    // index into kPondSpeed
+  uint8_t rain_i = 4;    // 0..9
+  uint8_t wind_i = 6;    // 0..10 -> -5..+5
+  uint8_t clouds_n = 2;  // 0..3
+  uint8_t sky_mode = SKY_CYCLE;
+  uint8_t mood = 0;      // 0..4
+  uint8_t root = 0;      // 0..11
+  uint8_t range_i = 1;   // 0..3 -> 1..4 octaves across the pond
+  uint8_t base_oct = 1;  // 0..4 volts for the lowest note
+  uint8_t deep_i = 1;    // 0..2: octaves added per step of shallower water
+  uint8_t jump_i = 5;    // 0..10: fish CV size (10 = 5 V)
+  uint8_t out_src[2] = {O_PITCH, O_DROP};
+  uint8_t cv_tgt[2] = {CV_OFF, CV_OFF};
+  uint8_t sync_on = 0;
+
+  // ---- values after CV modulation ----
+  uint8_t time_m = 7, rain_m = 4, jump_m = 5;
+  int8_t wind_m = 1;
+
+  // ---- simulation state ----
+  uint16_t tick = 0;
+  uint32_t time_acc = 0;   // simulated time, 8.8 fixed point
+  uint32_t sky_acc = 0;    // sun/moon cycle, 24 bits
+  uint16_t sky_ph = 0;     // sky_acc >> 8: 0..65535
+  int32_t cloud_x[3] = {22 << 16, 70 << 16, 108 << 16}; // centre, 16.16 (exact at any speed); all start on screen
+  struct Drop { int16_t x; int32_t y; uint16_t vy; bool on; };   // y: 16.16, vy: 8.8 px per unit
+  struct Ripple { int16_t x; uint32_t r; bool on; };            // r: 16.16
+  Drop drops[kMaxDrops] = {};
+  Ripple ripples[kMaxRipples] = {};
+  uint8_t shake[5] = {0, 0, 0, 0, 0};
+  // fish
+  int32_t fish_x = 50 << 16;   // 16.16
+  int8_t fish_dir = 1;
+  int32_t fish_jump = -1;  // < 0: swimming, else time into the jump (8.8)
+  uint32_t fish_next = 330u << 8;
+  uint8_t fish_h = 0;      // current jump height in pixels, 0..30
+  // outputs
+  int last_pitch = 0;
+  int cloud_cv = 0;
+  bool trig_drop = false, trig_plant = false, trig_fish = false;
+  int applied_scale = -1, applied_root = -1;
+  uint32_t rng = 1;
+
+  bool full_ = false; // drawing the full-screen version?
+
+  static int Clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+  uint32_t NextRand() {
+    rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+    return rng;
+  }
+
+  // ---------------- simulation (runs in Controller: integer maths only) ----------------
+
+  void UpdateMods() {
+    time_m = time_i; rain_m = rain_i; jump_m = jump_i;
+    wind_m = int8_t(wind_i) - 5;
+    ForEachChannel(ch) {
+      const int c = cv_tgt[ch];
+      if (c == CV_OFF) continue;
+      switch (c) {
+      case CV_TIME: time_m = Clamp(time_m + Proportion(DetentedIn(ch), HEMISPHERE_MAX_INPUT_CV, 8), 0, 15); break;
+      case CV_RAIN: rain_m = Clamp(rain_m + Proportion(DetentedIn(ch), HEMISPHERE_MAX_INPUT_CV, 9), 0, 9); break;
+      case CV_WIND: wind_m = Clamp(wind_m + Proportion(DetentedIn(ch), HEMISPHERE_MAX_INPUT_CV, 5), -5, 5); break;
+      case CV_JUMP: jump_m = Clamp(jump_m + Proportion(DetentedIn(ch), HEMISPHERE_MAX_INPUT_CV, 10), 0, 10); break;
+      }
+    }
+  }
+
+  // Simulated time per step in 8.8 units. At x1.0 (16/16) this is 120/256 of a unit,
+  // which matches the animation the look was designed with (about 14 units a second).
+  int StepSize() const {
+    int dt = (kPondSpeed[time_m] * 15) / 2;
+    if (sync_on) {
+      uint32_t p = ClockCycleTicks(0);
+      if (p == 0) p = 8333; // no clock yet: assume 120 BPM
+      dt = int((uint32_t(dt) * 8333u) / p);
+    }
+    return Clamp(dt, 4, 1100);
+  }
+
+  bool IsDay() const {
+    if (sky_mode == SKY_SUN) return true;
+    if (sky_mode == SKY_MOON) return false;
+    return sky_ph < 32768u;
+  }
+
+  void ApplyScale() {
+    const int sc = kPondMood[mood][IsDay() ? 0 : 1];
+    if (sc != applied_scale || root != applied_root) {
+      QuantizerConfigure(0, sc);
+      SetRootNote(0, root);
+      applied_scale = sc;
+      applied_root = root;
+    }
+  }
+
+  void NewDrop(int x, int y) {
+    for (int i = 0; i < kMaxDrops; ++i) {
+      if (!drops[i].on) {
+        drops[i].on = true;
+        drops[i].x = x;
+        drops[i].y = int32_t(y) << 16;
+        drops[i].vy = 333 + (NextRand() % 3) * 77; // 1.3, 1.6 or 1.9 px per unit
+        return;
+      }
+    }
+  }
+
+  void NewRipple(int x) {
+    for (int i = 0; i < kMaxRipples; ++i) {
+      if (!ripples[i].on) { ripples[i].on = true; ripples[i].x = x; ripples[i].r = 0; return; }
+    }
+  }
+
+  void ManualDrop() { NewDrop(4 + int(NextRand() % 120u), kTop + 2); }
+
+  void ForceJump() {
+    if (fish_jump < 0) StartJump();
+  }
+
+  void StartJump() {
+    fish_jump = 0;
+    fish_next = time_acc + ((200u + (NextRand() % 300u)) << 8);
+    trig_fish = true;
+  }
+
+  // A raindrop reached the water at column x
+  void OnLand(int x) {
+    x = Clamp(x, 0, 127);
+    ApplyScale();
+    const int n_oct = OC::Scales::GetScale(applied_scale).num_notes;
+    const int steps = n_oct * (range_i + 1);
+    const int n = (x * steps) >> 7;
+    const int depth = kPondFloor[x];
+    const int band = ((depth - 9) * 3) / 7;               // 0 shallow .. 2 deep
+    const int oct = base_oct + (2 - band) * deep_i;      // shallow water rings higher
+    int pitch = QuantizerLookup(0, 64 + n + oct * n_oct);
+    // keep it inside the output range by folding whole octaves (the note stays in key)
+    while (pitch > HEMISPHERE_MAX_CV) pitch -= ONE_OCTAVE;
+    while (pitch < 0) pitch += ONE_OCTAVE;
+    last_pitch = pitch;
+    trig_drop = true;
+    NewRipple(x);
+    for (int p = 0; p < 5; ++p) {
+      if (abs(x - int(kPondPlantX[p])) <= kPondPlantR[p]) {
+        trig_plant = true;
+        shake[p] = 40;
+      }
+    }
+  }
+
+  void Step(int dt) {
+    time_acc += dt;
+    sky_acc = (sky_acc + uint32_t(dt) * 32u) & 0xFFFFFFu; // a full day is 2048 units: about 2.5 minutes at x1.0
+    sky_ph = uint16_t(sky_acc >> 8);
+
+    // clouds drift with the wind and make rain
+    int cover = 0;
+    for (int i = 0; i < 3; ++i) {
+      if (i >= clouds_n) continue;
+      const int w = kPondCloudW[i];
+      const int half = (w >> 1) + 4;
+      cloud_x[i] += int32_t(wind_m) * kPondCloudV[i] * dt; // 16.16: no rounding, same speed both ways
+      if (cloud_x[i] > int32_t(128 + half) * 65536) cloud_x[i] = int32_t(-half) * 65536;
+      if (cloud_x[i] < int32_t(-half) * 65536) cloud_x[i] = int32_t(128 + half) * 65536;
+      const int cx = int(cloud_x[i] >> 16);
+      const int lo = Clamp(cx - (w >> 1), 0, 128), hi = Clamp(cx + (w >> 1), 0, 128);
+      cover += hi - lo;
+      const uint32_t p = uint32_t(rain_m) * w * dt / 8u;
+      if ((NextRand() & 0xFFFFu) < p) {
+        const int x = cx - (w >> 1) + 3 + int(NextRand() % uint32_t(w - 6));
+        if (x > 3 && x < 125) NewDrop(x, kPondCloudY[i] + 1);
+      }
+    }
+    cloud_cv = Clamp(cover * 60, 0, 7680);
+
+    // raindrops fall and land
+    for (int i = 0; i < kMaxDrops; ++i) {
+      if (!drops[i].on) continue;
+      drops[i].y += int32_t(drops[i].vy) * dt;
+      if ((drops[i].y >> 16) >= kWater) {
+        drops[i].on = false;
+        OnLand(drops[i].x);
+      }
+    }
+
+    // ripples spread
+    for (int i = 0; i < kMaxRipples; ++i) {
+      if (!ripples[i].on) continue;
+      ripples[i].r += 56u * uint32_t(dt);
+      if (ripples[i].r > (13u << 16)) ripples[i].on = false;
+    }
+
+    for (int p = 0; p < 5; ++p) if (shake[p]) --shake[p];
+
+    // fish
+    if (fish_jump < 0) {
+      fish_x += int32_t(fish_dir) * 77 * dt;
+      if (fish_x > (115 << 16)) fish_dir = -1;
+      if (fish_x < (14 << 16)) fish_dir = 1;
+      fish_h = 0;
+      if (time_acc > fish_next) StartJump();
+    } else {
+      fish_jump += dt >> 1;
+      fish_x += int32_t(fish_dir) * 128 * dt;
+      if (fish_x > (122 << 16)) { fish_x = 122 << 16; fish_dir = -1; }
+      if (fish_x < (6 << 16)) { fish_x = 6 << 16; fish_dir = 1; }
+      const uint32_t uq = (uint32_t(fish_jump) << 16) / (uint32_t(kJumpLen) << 8);
+      if (uq >= 65536u) {
+        fish_jump = -1;
+        fish_h = 0;
+        NewRipple(int(fish_x >> 16));
+      } else {
+        fish_h = uint8_t(((120u * ((uq >> 4) * ((65536u - uq) >> 4))) + (1u << 23)) >> 24); // rounded: peak is 30
+      }
+    }
+  }
+
+  // ---------------- drawing helpers ----------------
+
+  // plot one point of the 128x64 scene: 1:1 in full screen, half size in the normal view
+  FLASHMEM void P(int lx, int ly) const {
+    if (lx < 0 || lx > 127 || ly < kTop || ly > 63) return;
+    if (full_) graphics.setPixel(lx, ly);
+    else graphics.setPixel(gfx_offset + (lx >> 1), kTop + ((ly - kTop) >> 1));
+  }
+  FLASHMEM void ClearCol(int lx, int ly0, int ly1) const {
+    for (int y = ly0; y <= ly1; ++y) {
+      if (lx < 0 || lx > 127 || y < kTop || y > 63) continue;
+      if (full_) graphics.clearRect(lx, y, 1, 1);
+      else graphics.clearRect(gfx_offset + (lx >> 1), kTop + ((y - kTop) >> 1), 1, 1);
+    }
+  }
+  FLASHMEM void L(int x0, int y0, int x1, int y1) const {
+    int dx = abs(x1 - x0), dy = abs(y1 - y0);
+    int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, e = dx - dy;
+    for (int guard = 0; guard < 300; ++guard) {
+      P(x0, y0);
+      if (x0 == x1 && y0 == y1) break;
+      const int e2 = 2 * e;
+      if (e2 > -dy) { e -= dy; x0 += sx; }
+      if (e2 < dx) { e += dx; y0 += sy; }
+    }
+  }
+  void Ellipse(int cx, int cy, int rx, int ry, bool gap) const;
+  void DrawScene() const;
+  void DrawSky() const;
+  void DrawCloud(int i) const;
+  void DrawPlant(int i) const;
+  void DrawFish() const;
+  void ValueStr(int c, char *buf) const;
+  void DrawRows() const;
+};
+
+// ---------------------------------------------------------------------------------------
+
+FLASHMEM void Pond::Start() {
+  rng = micros() | 1u;
+  applied_scale = -1;
+  applied_root = -1;
+  fish_next = time_acc + (330u << 8);
+}
+
+FLASHMEM void Pond::SetHelp() {
+  //                    "-------" <-- Label size guide
+  help[HELP_DIGITAL1] = "Drop";
+  help[HELP_DIGITAL2] = "Jump";
+  help[HELP_CV1]      = kPondCvLbl[cv_tgt[0]];
+  help[HELP_CV2]      = kPondCvLbl[cv_tgt[1]];
+  help[HELP_OUT1]     = kPondOutLbl[out_src[0]];
+  help[HELP_OUT2]     = kPondOutLbl[out_src[1]];
+  help[HELP_EXTRA1]   = "Enc: Select/Edit";
+  help[HELP_EXTRA2]   = "     Parameters";
+}
+
+FLASHMEM void Pond::OnEncoderMove(int direction) {
+  if (!EditMode()) {
+    MoveCursor(cursor, direction, MAX_CURSOR);
+    return;
+  }
+  switch (cursor) {
+  case C_TIME: time_i = Clamp(time_i + direction, 0, 15); break;
+  case C_RAIN: rain_i = Clamp(rain_i + direction, 0, 9); break;
+  case C_WIND: wind_i = Clamp(wind_i + direction, 0, 10); break;
+  case C_CLOUDS: clouds_n = Clamp(clouds_n + direction, 0, 3); break;
+  case C_SKY: sky_mode = Clamp(sky_mode + direction, 0, SKY_CYCLE); break;
+  case C_MOOD: mood = Clamp(mood + direction, 0, 4); break;
+  case C_ROOT: root = Clamp(root + direction, 0, 11); break;
+  case C_RANGE: range_i = Clamp(range_i + direction, 0, 3); break;
+  case C_OCT: base_oct = Clamp(base_oct + direction, 0, 4); break;
+  case C_DEEP: deep_i = Clamp(deep_i + direction, 0, 2); break;
+  case C_JUMP: jump_i = Clamp(jump_i + direction, 0, 10); break;
+  case C_OUT1: out_src[0] = Clamp(out_src[0] + direction, 0, O_LAST); break;
+  case C_OUT2: out_src[1] = Clamp(out_src[1] + direction, 0, O_LAST); break;
+  case C_CV1: cv_tgt[0] = Clamp(cv_tgt[0] + direction, 0, CV_LAST); break;
+  case C_CV2: cv_tgt[1] = Clamp(cv_tgt[1] + direction, 0, CV_LAST); break;
+  case C_SYNC: sync_on = sync_on ? 0 : 1; break;
+  }
+}
+
+// 47 of the 64 bits are used.
+FLASHMEM uint64_t Pond::OnDataRequest() {
+  uint64_t data = 0;
+  Pack(data, PackLocation{0, 4}, time_i);
+  Pack(data, PackLocation{4, 4}, rain_i);
+  Pack(data, PackLocation{8, 4}, wind_i);
+  Pack(data, PackLocation{12, 2}, clouds_n);
+  Pack(data, PackLocation{14, 2}, sky_mode);
+  Pack(data, PackLocation{16, 3}, mood);
+  Pack(data, PackLocation{19, 4}, root);
+  Pack(data, PackLocation{23, 2}, range_i);
+  Pack(data, PackLocation{25, 3}, base_oct);
+  Pack(data, PackLocation{28, 2}, deep_i);
+  Pack(data, PackLocation{30, 4}, jump_i);
+  Pack(data, PackLocation{34, 3}, out_src[0]);
+  Pack(data, PackLocation{37, 3}, out_src[1]);
+  Pack(data, PackLocation{40, 3}, cv_tgt[0]);
+  Pack(data, PackLocation{43, 3}, cv_tgt[1]);
+  Pack(data, PackLocation{46, 1}, sync_on);
+  return data;
+}
+
+FLASHMEM void Pond::OnDataReceive(uint64_t data) {
+  time_i = Clamp(Unpack(data, PackLocation{0, 4}), 0, 15);
+  rain_i = Clamp(Unpack(data, PackLocation{4, 4}), 0, 9);
+  wind_i = Clamp(Unpack(data, PackLocation{8, 4}), 0, 10);
+  clouds_n = Clamp(Unpack(data, PackLocation{12, 2}), 0, 3);
+  sky_mode = Clamp(Unpack(data, PackLocation{14, 2}), 0, SKY_CYCLE);
+  mood = Clamp(Unpack(data, PackLocation{16, 3}), 0, 4);
+  root = Clamp(Unpack(data, PackLocation{19, 4}), 0, 11);
+  range_i = Clamp(Unpack(data, PackLocation{23, 2}), 0, 3);
+  base_oct = Clamp(Unpack(data, PackLocation{25, 3}), 0, 4);
+  deep_i = Clamp(Unpack(data, PackLocation{28, 2}), 0, 2);
+  jump_i = Clamp(Unpack(data, PackLocation{30, 4}), 0, 10);
+  out_src[0] = Clamp(Unpack(data, PackLocation{34, 3}), 0, O_LAST);
+  out_src[1] = Clamp(Unpack(data, PackLocation{37, 3}), 0, O_LAST);
+  cv_tgt[0] = Clamp(Unpack(data, PackLocation{40, 3}), 0, CV_LAST);
+  cv_tgt[1] = Clamp(Unpack(data, PackLocation{43, 3}), 0, CV_LAST);
+  sync_on = Unpack(data, PackLocation{46, 1}) ? 1 : 0;
+  cursor = Clamp(cursor, 0, MAX_CURSOR);
+  applied_scale = -1; // re-send the scale to the quantizer
+  time_m = time_i; rain_m = rain_i; jump_m = jump_i; wind_m = int8_t(wind_i) - 5;
+}
+
+// text for a parameter's current value (at most 4 characters)
+FLASHMEM void Pond::ValueStr(int c, char *buf) const {
+  const char *s = "";
+  switch (c) {
+  case C_TIME: s = kPondSpeedLbl[time_i]; break;
+  case C_SKY: s = kPondSkyLbl[sky_mode]; break;
+  case C_MOOD: s = kPondMoodLbl[mood]; break;
+  case C_ROOT: s = kPondRootLbl[root]; break;
+  case C_OUT1: s = kPondOutLbl[out_src[0]]; break;
+  case C_OUT2: s = kPondOutLbl[out_src[1]]; break;
+  case C_CV1: s = kPondCvLbl[cv_tgt[0]]; break;
+  case C_CV2: s = kPondCvLbl[cv_tgt[1]]; break;
+  case C_SYNC: s = sync_on ? "On" : "Off"; break;
+  default: break;
+  }
+  if (s[0]) {
+    strncpy(buf, s, 4);
+    buf[4] = 0;
+    return;
+  }
+  int v = 0;
+  switch (c) {
+  case C_RAIN: v = rain_i; break;
+  case C_WIND: v = int(wind_i) - 5; break;
+  case C_CLOUDS: v = clouds_n; break;
+  case C_RANGE: v = range_i + 1; break;
+  case C_OCT: v = base_oct; break;
+  case C_DEEP: v = deep_i; break;
+  case C_JUMP: v = jump_i; break;
+  }
+  if (c == C_WIND && v > 0) snprintf(buf, 5, "+%d", v);
+  else snprintf(buf, 5, "%d", v);
+}
+
+FLASHMEM void Pond::View() {
+  full_ = false;
+  DrawScene();
+  DrawRows();
+}
+
+// two parameter rows under the small pond: the cursor picks a pair
+FLASHMEM void Pond::DrawRows() const {
+  const int first = cursor & ~1;
+  for (int k = 0; k < 2; ++k) {
+    const int c = first + k;
+    const int y = 41 + k * 11;
+    char buf[8];
+    ValueStr(c, buf);
+    gfxPrint(1, y, kPondLabel[c]);
+    gfxPrint(37, y, buf);
+    if (cursor == c) gfxCursor(0, y + 8, 62, kPondLabel[c]);
+  }
+}
+
+FLASHMEM void Pond::DrawFullScreen() {
+  full_ = true;
+  graphics.clearRect(0, 0, 128, 13); // our own readout replaces the title strip
+  DrawScene();
+
+  // readout of the selected parameter (left) and the key (right)
+  char buf[8];
+  ValueStr(cursor, buf);
+  graphics.setPrintPos(1, 2);
+  graphics.print(kPondLabel[cursor]);
+  graphics.print(" ");
+  graphics.print(buf);
+  const int w = 6 * (strlen(kPondLabel[cursor]) + 1 + strlen(buf)) + 1;
+  if (EditMode()) graphics.invertRect(0, 1, w, 10);
+  else if (CursorBlink()) graphics.drawLine(0, 11, w, 11);
+  graphics.setPrintPos(109, 2);
+  graphics.print(IsDay() ? "MAJ" : "min");
+  full_ = false;
+}
+
+FLASHMEM void Pond::Ellipse(int cx, int cy, int rx, int ry, bool gap) const {
+  const int n = rx * 5 > 24 ? rx * 5 : 24;
+  for (int i = 0; i < n; ++i) {
+    if (gap && (i % 3) == 2) continue;
+    const float a = 6.2831853f * i / n;
+    P(cx + int(lroundf(rx * cosf(a))), cy + int(lroundf(ry * sinf(a))));
+  }
+}
+
+FLASHMEM void Pond::DrawSky() const {
+  const float PI_ = 3.14159265f;
+  bool day;
+  float u;
+  if (sky_mode == SKY_SUN) { day = true; u = 0.45f; }
+  else if (sky_mode == SKY_MOON) { day = false; u = 0.55f; }
+  else {
+    const float ph = sky_ph / 65536.0f;
+    day = ph < 0.5f;
+    u = fmodf(ph, 0.5f) * 2.0f;
+  }
+  const int cx = int(8 + 112 * u);
+  const int cy = int(38 - 17 * sinf(PI_ * u));
+  if (day) {
+    for (int dy = -4; dy <= 4; ++dy)
+      for (int dx = -4; dx <= 4; ++dx)
+        if (dx * dx + dy * dy <= 14) P(cx + dx, cy + dy);
+    for (int k = 0; k < 8; ++k) {
+      const float a = k * PI_ / 4;
+      P(cx + int(lroundf(6.2f * cosf(a))), cy + int(lroundf(6.2f * sinf(a))));
+      P(cx + int(lroundf(7.4f * cosf(a))), cy + int(lroundf(7.4f * sinf(a))));
+    }
+  } else {
+    for (int dy = -5; dy <= 5; ++dy)
+      for (int dx = -5; dx <= 5; ++dx)
+        if (dx * dx + dy * dy <= 20 && (dx - 2) * (dx - 2) + (dy + 1) * (dy + 1) > 17) P(cx + dx, cy + dy);
+    const int t = int(time_acc >> 8);
+    for (int s = 0; s < 10; ++s)
+      if (((t / 9 + kPondStar[s][0]) % 5) != 0) P(kPondStar[s][0], kPondStar[s][1]);
+  }
+}
+
+// a cloud: outline of three humps on a flat base, cleared inside so it hides the sun and moon
+FLASHMEM void Pond::DrawCloud(int i) const {
+  const int w = kPondCloudW[i], y = kPondCloudY[i];
+  const int cx = int(cloud_x[i] >> 16);
+  const int x0 = cx - (w >> 1), x1 = cx + (w >> 1);
+  const float hx[3] = {cx - w * 0.28f, float(cx), cx + w * 0.27f};
+  const float hy[3] = {y - 1.0f, y - 3.0f, y - 1.0f};
+  const float hr[3] = {w * 0.18f, w * 0.24f, w * 0.17f};
+  int prev = -1;
+  for (int x = x0; x <= x1; ++x) {
+    float top = y - 2.0f;
+    for (int h = 0; h < 3; ++h) {
+      const float dx = x - hx[h];
+      if (dx > -hr[h] && dx < hr[h]) {
+        const float t = hy[h] - sqrtf(hr[h] * hr[h] - dx * dx);
+        if (t < top) top = t;
+      }
+    }
+    const int ti = int(lroundf(top));
+    ClearCol(x, ti, y);
+    P(x, ti);
+    P(x, y);
+    if (prev >= 0 && x > x0) L(x - 1, prev, x, ti);
+    prev = ti;
+  }
+  L(x0, y - 2, x0, y); // ends
+  L(x1, y - 2, x1, y);
+}
+
+FLASHMEM void Pond::DrawPlant(int i) const {
+  const int x = kPondPlantX[i], top = kPondPlantTop[i], kind = kPondPlantKind[i];
+  const float ph = kPondPlantPh[i] / 10.0f;
+  const int base = kWater + kPondFloor[x];
+  const int h = base - top;
+  const float t = (time_acc >> 8) / 40.0f;
+  const float amp = 2.2f * (1.0f + shake[i] / 10.0f);
+  int sx[64], sy[64];
+  const int n = h < 63 ? h : 63;
+  for (int k = 0; k <= n; ++k) {
+    sx[k] = int(lroundf(x + sinf(t + ph + k * 0.09f) * amp * k / h));
+    sy[k] = base - k;
+    P(sx[k], sy[k]);
+  }
+  if (kind == 0) { // frond: paired leaves shrinking toward the tip
+    int j = 0;
+    for (int k = 6; k < n; k += 5, ++j) {
+      int L_ = int(5 - 4.0f * k / h) + 1;
+      if (L_ < 2) L_ = 2;
+      const int sw = int(lroundf(sinf(t + ph + j) * 0.8f));
+      L(sx[k], sy[k], sx[k] - L_ - sw, sy[k] - int(L_ * 0.7f));
+      L(sx[k], sy[k], sx[k] + L_ + sw, sy[k] - int(L_ * 0.7f) - 1);
+    }
+    P(sx[n], sy[n] - 1);
+    P(sx[n], sy[n] - 2);
+  } else if (kind == 1) { // water lily: stem to a flat pad on the surface
+    const int cx = sx[n];
+    const int bob = shake[i] ? (shake[i] / 8) % 2 : 0;
+    for (int d = 0; d < 360; d += 12) {
+      if (d > 335 || d < 15) continue; // notch
+      const float a = d * 0.0174533f;
+      P(cx + int(lroundf(7 * cosf(a))), kWater - 1 + bob + int(lroundf(2 * sinf(a))));
+    }
+    P(cx, kWater - 2 + bob);
+    P(cx + 1, kWater - 2 + bob);
+    const int m = n / 2;
+    L(sx[m], sy[m], sx[m] - 5, sy[m] - 3);
+  } else { // low weed with wavy leaves
+    for (int j = 0; j < 5; ++j) {
+      const int bx = x - 6 + j * 3;
+      for (int k = 0; k < 10; ++k)
+        P(bx + int(lroundf(sinf(t + ph + j + k * 0.35f) * 1.5f * k / 10.0f)), base - k);
+    }
+  }
+}
+
+FLASHMEM void Pond::DrawFish() const {
+  const int t = int(time_acc >> 8);
+  const char *const *spr = ((t / 7) & 1) ? kPondFishB : kPondFishA;
+  const int fx = int(fish_x >> 16);
+  int fy = 55 + int(lroundf(1.8f * sinf(t / 35.0f)));
+  if (fish_jump >= 0) fy = 55 - fish_h;
+  for (int r = 0; r < 5; ++r)
+    for (int c = 0; c < 13; ++c)
+      if (spr[r][c] == '#') {
+        const int cc = fish_dir > 0 ? 12 - c : c; // sprite has its nose on the left
+        P(fx + cc - 6, fy + r - 2);
+      }
+}
+
+FLASHMEM void Pond::DrawScene() const {
+  DrawSky();
+  const int t = int(time_acc >> 8);
+  // water surface (dotted) and pond floor
+  for (int x = 0; x < 128; ++x)
+    if (((x + t / 8) % 4) == 0) P(x, kWater + (((x / 3 + t / 10) % 5) == 0 ? 1 : 0));
+  for (int x = 0; x < 128; x += 2) P(x, kWater + kPondFloor[x]);
+  for (int i = 0; i < 5; ++i) DrawPlant(i);
+  for (int i = 0; i < 3; ++i) if (i < clouds_n) DrawCloud(i);
+  DrawFish();
+  for (int i = 0; i < kMaxDrops; ++i) {
+    if (!drops[i].on) continue;
+    const int y = int(drops[i].y >> 16);
+    for (int k = 0; k < 4; ++k) P(drops[i].x, y - k);
+  }
+  for (int i = 0; i < kMaxRipples; ++i) {
+    if (!ripples[i].on) continue;
+    const int r = int(ripples[i].r >> 16);
+    Ellipse(ripples[i].x, kWater + 2, r, (r * 64) >> 8, r > 8);
+  }
+}
