@@ -381,9 +381,9 @@ FLASHMEM __attribute__((noinline)) void TB3PODrums::DrawRow(int v, int y0) {
 FLASHMEM __attribute__((noinline)) void TB3PODrums::DrawGraphics() {
   // Every row is drawn with its cursor underline 8 px below the text. The last underline must stay
   // inside the 64 px screen: a line at y = 64 wraps round to the top row.
-  static const int kSeedY = 3, kDensY = 14, kRowAY = 26, kRowBY = 36, kLenY = 50;
-
-  gfxClear(0, 0, 64, 11); // BaseView already drew the title and underline: wipe them, this page uses the top rows itself
+  // The title and its underline (drawn by BaseView) take rows 0..10 and the edit-mode arrows reach row 12, so everything starts at row 14.
+  // The last cursor underline is at kLenY + 8 = 62: it must stay on screen (64 wraps to the top row).
+  static const int kSeedY = 14, kDensY = 24, kRowAY = 34, kRowBY = 44, kLenY = 54;
 
   gfxIcon(4, kSeedY, FAVORITE_ICON);
   gfxIcon(15, kSeedY, lock_seed ? LOCK_ICON : RANDOM_ICON);
