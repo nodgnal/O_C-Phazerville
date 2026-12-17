@@ -5,7 +5,7 @@
 // under it can shift the octave. Raindrops that hit a plant fire an accent. A fish swims and now and
 // then jumps out of the water (trigger + CV). The sun (major) and moon (minor) choose the scale.
 //
-// Digital 1: make a raindrop (or, with Qnt on, the clock that raindrops wait for)    Digital 2: make the fish jump
+// trigger input 1: make a raindrop (or, with Qnt on, the clock that raindrops wait for)    trigger input 2: make the fish jump
 // CV 1 / CV 2: assignable (Time, Rain, Wind, Jump, Cpos = slide every cloud sideways)
 // Out 1 / Out 2: assignable (pitch, drop, plant, fish, fish CV, cloud cover CV)
 //
@@ -36,10 +36,21 @@ static const char *const kPondSpeedLbl[16] PROGMEM = {
 static const uint8_t kPondMood[5][2] PROGMEM = { {6, 11}, {15, 16}, {9, 8}, {10, 7}, {13, 14} };
 static const char *const kPondMoodLbl[5] PROGMEM = { "Maj", "Pent", "Lyd", "Mix", "Blue" };
 
-static const char *const kPondLabel[23] PROGMEM = {
-  "Time", "Rain", "Wind", "Cld", "Pick", "Pos", "Sets", "Sky", "Mood", "Tight", "Root",
-  "Rng", "Oct", "Deep", "Jump", "Out1", "Out2", "CV1", "CV2", "Sync", "Qnt", "Swng", "Hold"
+// The settings are in four groups, each an even number of rows, so a screen (two rows) never mixes groups.
+// Play: what you touch while performing. Mix: phrase and clouds. Sound: set and forget. Patch: jacks.
+static const char *const kPondLabel[26] PROGMEM = {
+  "Rain", "Wind", "Tight", "Sets", "Swng", "Hold", "Latch", "Scene",
+  "Phrs", "Cld", "Pick", "Pos",
+  "Time", "Mood", "Root", "Rng", "Oct", "Deep", "Jump", "Sky",
+  "Out1", "Out2", "CV1", "CV2", "Sync", "Qnt"
 };
+static const char *const kPondGroupLbl[4] PROGMEM = { "Play", "Mix", "Sound", "Patch" };
+// Latch: trigger input 2 freezes the last 8 notes into a loop. Tog: each pulse latches or releases.
+// Fish: a pulse latches, and the next fish jump (or another pulse) releases.
+static const char *const kPondLatchLbl[3] PROGMEM = { "Off", "Tog", "Fish" };
+// Phrase: clocks on trigger input 1 between scene changes (0 = by hand only)
+static const uint8_t kPondPhrase[5] PROGMEM = { 0, 8, 16, 32, 64 };
+
 // Cloud sets: the notes each cloud may play, as a mask of semitones above the root (bit n = n semitones).
 // Cloud 1: root and 5th. Cloud 2: 3rds and 7ths. Cloud 3: the colour notes (2nd, 4th, 6th and friends).
 // Together they are the whole scale, so three clouds make a chord with some colour.
@@ -51,7 +62,7 @@ static const uint16_t kPondSet[3] PROGMEM = {
 // Tight: chance (percent) that a landing note is pulled to the nearest chord tone (root, 3rd, 5th)
 static const uint8_t kPondTightPct[5] PROGMEM = { 0, 25, 50, 75, 100 };
 static const char *const kPondTightLbl[5] PROGMEM = { "Off", "25%", "50%", "75%", "Max" };
-// Swing: how late every second Digital 1 clock is let out, as a percent of the clock period
+// Swing: how late every second trigger input 1 clock is let out, as a percent of the clock period
 static const uint8_t kPondSwingPct[4] PROGMEM = { 0, 17, 33, 50 };
 static const char *const kPondSwingLbl[4] PROGMEM = { "Off", "17%", "33%", "50%" };
 // Hold: how long Drop and Plant gates stay high, as a percent of the clock period (0 = short trigger)
@@ -83,9 +94,15 @@ static const uint8_t kPondStar[10][2] PROGMEM = {
 class Pond : public HemisphereApplet {
 public:
   enum PondCursor {
-    C_TIME, C_RAIN, C_WIND, C_CLOUDS, C_PICK, C_CPOS, C_SETS, C_SKY, C_MOOD, C_TIGHT, C_ROOT,
-    C_RANGE, C_OCT, C_DEEP, C_JUMP, C_OUT1, C_OUT2, C_CV1, C_CV2, C_SYNC, C_QNT, C_SWING, C_HOLD,
-    MAX_CURSOR = C_HOLD
+    // Play
+    C_RAIN, C_WIND, C_TIGHT, C_SETS, C_SWING, C_HOLD, C_LATCH, C_SCENE,
+    // Mix
+    C_PHRASE, C_CLOUDS, C_PICK, C_CPOS,
+    // Sound
+    C_TIME, C_MOOD, C_ROOT, C_RANGE, C_OCT, C_DEEP, C_JUMP, C_SKY,
+    // Patch
+    C_OUT1, C_OUT2, C_CV1, C_CV2, C_SYNC, C_QNT,
+    MAX_CURSOR = C_QNT
   };
   enum PondSky { SKY_SUN, SKY_MOON, SKY_CYCLE };
   enum PondOut { O_PITCH, O_DROP, O_PLANT, O_FISH, O_FISHCV, O_CLOUDCV, O_LAST = O_CLOUDCV };
@@ -113,12 +130,13 @@ public:
     if (swing_wait && --swing_wait == 0) FireClock();  // a swung clock whose wait is over
     if (Clock(0)) {
       if (swing_wait) { swing_wait = 0; FireClock(); }  // a late one still waiting goes out now
+      StepPhrase();
       const uint32_t per = ClockCycleTicks(0);
       const bool late = (beat++ & 1) && swing_i && per;  // every second clock is the "off" beat
       if (late) { swing_wait = (per * kPondSwingPct[swing_i]) / 100; if (!swing_wait) swing_wait = 1; }
       else FireClock();
     }
-    if (Clock(1)) ForceJump();
+    if (Clock(1)) OnTrigger2();
 
     if (++tick >= kTickDiv) {
       tick = 0;
@@ -143,10 +161,70 @@ protected:
   void SetHelp();
 
 private:
-  // what a Digital 1 clock does: let the held note out (Qnt on) or drop a drop by hand
+  // what a trigger input 1 clock does: let the held note out (Qnt on) or drop a drop by hand
   void FireClock() {
-    if (qnt_on) ReleasePending();
+    if (qnt_on && latched) StepLoop();   // latched: every clock plays the next note of the loop
+    else if (qnt_on) ReleasePending();
     else ManualDrop();
+  }
+  // ---- latch: the last 8 notes played become a loop ----
+  void PushHist(int pitch, bool plant) {
+    hist_pitch[hist_head] = pitch;
+    hist_plant[hist_head] = plant;
+    hist_head = (hist_head + 1) & 7;
+    if (hist_count < 8) ++hist_count;
+  }
+  void StepLoop() {
+    if (!loop_n) return;
+    last_pitch = loop_pitch[loop_pos];
+    trig_drop = true;
+    if (loop_plant[loop_pos]) trig_plant = true;
+    loop_pos = (loop_pos + 1) % loop_n;
+  }
+  void SetLatch(bool on) {
+    if (on == latched) return;
+    latched = on;
+    pend_note = pend_plant = false;
+    if (!on) return;
+    loop_n = hist_count;
+    for (int k = 0; k < loop_n; ++k) {
+      const int idx = (hist_head - loop_n + k) & 7;   // oldest first
+      loop_pitch[k] = hist_pitch[idx];
+      loop_plant[k] = hist_plant[idx];
+    }
+    loop_pos = 0;
+  }
+  // trigger input 2: a fish jump, or the latch, depending on the Latch setting
+  void OnTrigger2() {
+    if (latch_i == 0) ForceJump();
+    else if (latch_i == 1) SetLatch(!latched);
+    else if (!latched) SetLatch(true);
+    else ForceJump();                                   // Fish: a jump lets the loop go (StartJump)
+  }
+  // ---- scenes: four banks of the Play settings and the cloud places ----
+  struct Scene { uint8_t rain, wind, tight, sets, swing, hold; int32_t cx[3]; };
+  Scene Capture() const {
+    Scene c = { rain_i, wind_i, tight_i, sets_on, swing_i, hold_i, { cloud_x[0], cloud_x[1], cloud_x[2] } };
+    return c;
+  }
+  void Recall(const Scene &c) {
+    rain_i = c.rain; wind_i = c.wind; tight_i = c.tight; sets_on = c.sets; swing_i = c.swing; hold_i = c.hold;
+    for (int k = 0; k < 3; ++k) cloud_x[k] = c.cx[k];
+    swing_wait = 0;
+  }
+  // 0 = scenes off, 1..4 = that scene. Leaving a scene keeps what you changed in it.
+  void SetScene(int n) {
+    n = Clamp(n, 0, 4);
+    if (n == scene_i) return;
+    if (scene_i == 0) { const Scene c = Capture(); for (int k = 0; k < 4; ++k) scenes[k] = c; }
+    else scenes[scene_i - 1] = Capture();
+    scene_i = n;
+    if (n) Recall(scenes[n - 1]);
+    phrase_ctr = 0;
+  }
+  void StepPhrase() {
+    if (!scene_i || !phrase_i) return;
+    if (++phrase_ctr >= kPondPhrase[phrase_i]) SetScene(scene_i % 4 + 1);
   }
   // gate length for Drop and Plant outputs
   int HoldTicks() const {
@@ -177,11 +255,22 @@ private:
   uint8_t sync_on = 0;
   uint8_t swing_i = 0;   // 0..3: how late every second clock is
   uint8_t hold_i = 0;    // 0..2: gate length of Drop/Plant
-  uint8_t beat = 0;      // counts Digital 1 clocks, odd ones swing
+  uint8_t beat = 0;      // counts trigger input 1 clocks, odd ones swing
   uint32_t swing_wait = 0; // ticks left before a swung clock goes out (0 = none)
-  uint8_t qnt_on = 0;    // 1: notes and triggers wait for the next Digital 1 clock
+  uint8_t qnt_on = 0;    // 1: notes and triggers wait for the next trigger input 1 clock
   uint8_t sets_on = 0;   // 1: each cloud plays only its own set of notes (kPondSet)
   uint8_t pick_i = 0;    // which cloud the Pos setting moves (not saved)
+  // performance state: not saved with the preset (all 64 bits are in use), they start Off
+  uint8_t latch_i = 0;   // 0 Off, 1 Tog, 2 Fish
+  uint8_t scene_i = 0;   // 0 off, 1..4
+  uint8_t phrase_i = 0;  // 0 off, else index into kPondPhrase
+  uint8_t phrase_ctr = 0;
+  bool latched = false;
+  int32_t hist_pitch[8] = {}, loop_pitch[8] = {};
+  bool hist_plant[8] = {}, loop_plant[8] = {};
+  int last_n = -1;                 // the last note as a scale step, for Smooth
+  uint8_t hist_head = 0, hist_count = 0, loop_n = 0, loop_pos = 0;
+  Scene scenes[4] = {};
 
   // ---- values after CV modulation ----
   uint8_t time_m = 7, rain_m = 4, jump_m = 5;
@@ -308,6 +397,7 @@ private:
     last_pitch = pend_pitch;
     trig_drop = true;
     if (pend_plant) trig_plant = true;
+    PushHist(pend_pitch, pend_plant);
     pend_note = pend_plant = false;
   }
 
@@ -344,6 +434,18 @@ private:
     return n;
   }
 
+  // Smoother melodies: a leap of more than an octave from the last note is pulled in to an octave,
+  // half of the time. Where a drop lands still decides the pitch; only the wildest jumps are calmed.
+  int Smooth(int n, int per_oct) {
+    if (last_n < 0) return n;
+    const int lim = per_oct > 4 ? per_oct : 4;
+    const int d = n - last_n;
+    if (d > lim || d < -lim) {
+      if (NextRand() & 1u) return last_n + (d > 0 ? lim : -lim);
+    }
+    return n;
+  }
+
   void ManualDrop() { NewDrop(4 + int(NextRand() % 120u), kTop + 2); }
 
   void ForceJump() {
@@ -354,6 +456,7 @@ private:
     fish_jump = 0;
     fish_next = time_acc + ((200u + (NextRand() % 300u)) << 8);
     trig_fish = true;
+    if (latch_i == 2) SetLatch(false);              // Fish: a jump releases the latch
   }
 
   // A raindrop reached the water at column x
@@ -363,8 +466,10 @@ private:
     const int n_oct = OC::Scales::GetScale(applied_scale).num_notes;
     const int steps = n_oct * (range_i + 1);
     int n = (x * steps) >> 7;
+    n = Smooth(n, n_oct);                              // half of the big leaps are pulled in
     if (sets_on && src < 3) n = ToSet(n, steps, src); // a cloud plays its own notes
     else if (tight_i) n = Tighten(n, steps);
+    last_n = n;
     const int depth = kPondFloor[x];
     const int band = ((depth - 9) * 3) / 7;               // 0 shallow .. 2 deep
     const int oct = base_oct + (2 - band) * deep_i;      // shallow water rings higher
@@ -372,14 +477,20 @@ private:
     // keep it inside the output range by folding whole octaves (the note stays in key)
     while (pitch > HEMISPHERE_MAX_CV) pitch -= ONE_OCTAVE;
     while (pitch < 0) pitch += ONE_OCTAVE;
-    if (qnt_on) { pend_pitch = pitch; pend_note = true; }
-    else { last_pitch = pitch; trig_drop = true; }
-    NewRipple(x);
+    bool plant_hit = false;
     for (int p = 0; p < 5; ++p) {
-      if (abs(x - int(kPondPlantX[p])) <= kPondPlantR[p]) {
-        if (qnt_on) pend_plant = true; else trig_plant = true;
-        shake[p] = 40;
-      }
+      if (abs(x - int(kPondPlantX[p])) <= kPondPlantR[p]) { plant_hit = true; shake[p] = 40; }
+    }
+    NewRipple(x);
+    if (latched) {
+      if (!qnt_on) StepLoop();                 // latched, no clock: each landing plays the next loop note
+    } else if (qnt_on) {
+      pend_pitch = pitch; pend_note = true;
+      if (plant_hit) pend_plant = true;
+    } else {
+      last_pitch = pitch; trig_drop = true;
+      if (plant_hit) trig_plant = true;
+      PushHist(pitch, plant_hit);
     }
   }
 
@@ -498,7 +609,7 @@ FLASHMEM void Pond::Start() {
 FLASHMEM void Pond::SetHelp() {
   //                    "-------" <-- Label size guide
   help[HELP_DIGITAL1] = qnt_on ? "Clock" : "Drop";
-  help[HELP_DIGITAL2] = "Jump";
+  help[HELP_DIGITAL2] = latch_i ? "Latch" : "Jump";
   help[HELP_CV1]      = kPondCvLbl[cv_tgt[0]];
   help[HELP_CV2]      = kPondCvLbl[cv_tgt[1]];
   help[HELP_OUT1]     = kPondOutLbl[out_src[0]];
@@ -528,6 +639,9 @@ FLASHMEM void Pond::OnEncoderMove(int direction) {
     }
     break;
   case C_SETS: sets_on = sets_on ? 0 : 1; break;
+  case C_LATCH: latch_i = Clamp(latch_i + direction, 0, 2); if (!latch_i) SetLatch(false); break;
+  case C_SCENE: SetScene(scene_i + direction); break;
+  case C_PHRASE: phrase_i = Clamp(phrase_i + direction, 0, 4); phrase_ctr = 0; break;
   case C_TIGHT: tight_i = Clamp(tight_i + direction, 0, 4); break;
   case C_ROOT: root = Clamp(root + direction, 0, 11); break;
   case C_RANGE: range_i = Clamp(range_i + direction, 0, 3); break;
@@ -604,6 +718,7 @@ FLASHMEM void Pond::OnDataReceive(uint64_t data) {
     cloud_x[i] = int32_t(v ? 8 + (v - 1) * 28 : kHome[i]) * 65536;
   }
   swing_wait = 0; beat = 0;
+  last_n = -1; latch_i = scene_i = phrase_i = phrase_ctr = 0; latched = false; hist_count = hist_head = loop_n = loop_pos = 0;
   cursor = Clamp(cursor, 0, MAX_CURSOR);
   applied_scale = -1; // re-send the scale to the quantizer
   time_m = time_i; rain_m = rain_i; jump_m = jump_i; wind_m = int8_t(wind_i) - 5;
@@ -626,6 +741,9 @@ FLASHMEM void Pond::ValueStr(int c, char *buf) const {
   case C_SETS: s = sets_on ? "On" : "Off"; break;
   case C_SWING: s = kPondSwingLbl[swing_i]; break;
   case C_HOLD: s = kPondHoldLbl[hold_i]; break;
+  case C_LATCH: s = latched ? "LOCK" : kPondLatchLbl[latch_i]; break;
+  case C_SCENE: if (!scene_i) s = "Off"; else { snprintf(buf, 5, "%d", scene_i); return; } break;
+  case C_PHRASE: if (!phrase_i) s = "Off"; else { snprintf(buf, 5, "%d", kPondPhrase[phrase_i]); return; } break;
   case C_CPOS: snprintf(buf, 5, "%d", SlotOf(CloudCx(SelCloud())) + 1); return;
   case C_PICK: snprintf(buf, 5, "%d", SelCloud() + 1); return;
   case C_TIGHT: s = kPondTightLbl[tight_i]; break;
@@ -686,6 +804,8 @@ FLASHMEM void Pond::DrawFullScreen() {
   const int w = 6 * (strlen(kPondLabel[cursor]) + 1 + strlen(buf)) + 1;
   if (EditMode()) graphics.invertRect(0, 1, w, 10);
   else if (CursorBlink()) graphics.drawLine(0, 11, w, 11);
+  graphics.setPrintPos(70, 2);
+  graphics.print(kPondGroupLbl[cursor <= C_SCENE ? 0 : (cursor <= C_CPOS ? 1 : (cursor <= C_SKY ? 2 : 3))]);
   graphics.setPrintPos(109, 2);
   graphics.print(IsDay() ? "MAJ" : "min");
   full_ = false;
@@ -837,6 +957,7 @@ FLASHMEM void Pond::DrawScene() const {
   for (int i = 0; i < 5; ++i) DrawPlant(i);
   for (int i = 0; i < 3; ++i) if (i < clouds_n) DrawCloud(i);
   DrawFish();
+  if (latched) { for (int y = 16; y < 20; ++y) for (int x = 119; x < 125; ++x) P(x, y); P(120, 15); P(123, 15); } // a small padlock
   for (int i = 0; i < kMaxDrops; ++i) {
     if (!drops[i].on) continue;
     const int y = int(drops[i].y >> 16);
