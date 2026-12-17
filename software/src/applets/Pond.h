@@ -6,7 +6,7 @@
 // then jumps out of the water (trigger + CV). The sun (major) and moon (minor) choose the scale.
 //
 // Digital 1: make a raindrop (or, with Qnt on, the clock that raindrops wait for)    Digital 2: make the fish jump
-// CV 1 / CV 2: assignable (Time, Rain, Wind, Jump)
+// CV 1 / CV 2: assignable (Time, Rain, Wind, Jump, Cpos = slide every cloud sideways)
 // Out 1 / Out 2: assignable (pitch, drop, plant, fish, fish CV, cloud cover CV)
 //
 // The simulation runs at about 30 steps a second inside Controller (cheap integer maths only).
@@ -36,16 +36,30 @@ static const char *const kPondSpeedLbl[16] PROGMEM = {
 static const uint8_t kPondMood[5][2] PROGMEM = { {6, 11}, {15, 16}, {9, 8}, {10, 7}, {13, 14} };
 static const char *const kPondMoodLbl[5] PROGMEM = { "Maj", "Pent", "Lyd", "Mix", "Blue" };
 
-static const char *const kPondLabel[18] PROGMEM = {
-  "Time", "Rain", "Wind", "Cld", "Sky", "Mood", "Tight", "Root", "Rng",
-  "Oct", "Deep", "Jump", "Out1", "Out2", "CV1", "CV2", "Sync", "Qnt"
+static const char *const kPondLabel[23] PROGMEM = {
+  "Time", "Rain", "Wind", "Cld", "Pick", "Pos", "Sets", "Sky", "Mood", "Tight", "Root",
+  "Rng", "Oct", "Deep", "Jump", "Out1", "Out2", "CV1", "CV2", "Sync", "Qnt", "Swng", "Hold"
+};
+// Cloud sets: the notes each cloud may play, as a mask of semitones above the root (bit n = n semitones).
+// Cloud 1: root and 5th. Cloud 2: 3rds and 7ths. Cloud 3: the colour notes (2nd, 4th, 6th and friends).
+// Together they are the whole scale, so three clouds make a chord with some colour.
+static const uint16_t kPondSet[3] PROGMEM = {
+  (1u << 0) | (1u << 7),
+  (1u << 3) | (1u << 4) | (1u << 10) | (1u << 11),
+  (1u << 1) | (1u << 2) | (1u << 5) | (1u << 6) | (1u << 8) | (1u << 9)
 };
 // Tight: chance (percent) that a landing note is pulled to the nearest chord tone (root, 3rd, 5th)
 static const uint8_t kPondTightPct[5] PROGMEM = { 0, 25, 50, 75, 100 };
 static const char *const kPondTightLbl[5] PROGMEM = { "Off", "25%", "50%", "75%", "Max" };
+// Swing: how late every second Digital 1 clock is let out, as a percent of the clock period
+static const uint8_t kPondSwingPct[4] PROGMEM = { 0, 17, 33, 50 };
+static const char *const kPondSwingLbl[4] PROGMEM = { "Off", "17%", "33%", "50%" };
+// Hold: how long Drop and Plant gates stay high, as a percent of the clock period (0 = short trigger)
+static const uint8_t kPondHoldPct[3] PROGMEM = { 0, 50, 90 };
+static const char *const kPondHoldLbl[3] PROGMEM = { "Trig", "50%", "90%" };
 static const char *const kPondSkyLbl[3] PROGMEM = { "Sun", "Moon", "Cyc" };
 static const char *const kPondOutLbl[6] PROGMEM = { "Ptch", "Drop", "Plnt", "Fish", "FshV", "Cld" };
-static const char *const kPondCvLbl[5] PROGMEM = { "Off", "Time", "Rain", "Wind", "Jump" };
+static const char *const kPondCvLbl[6] PROGMEM = { "Off", "Time", "Rain", "Wind", "Jump", "Cpos" };
 static const char *const kPondRootLbl[12] PROGMEM = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 
 // Clouds: width, height of the base line, drift speed per wind step (1/256 px per unit)
@@ -69,13 +83,13 @@ static const uint8_t kPondStar[10][2] PROGMEM = {
 class Pond : public HemisphereApplet {
 public:
   enum PondCursor {
-    C_TIME, C_RAIN, C_WIND, C_CLOUDS, C_SKY, C_MOOD, C_TIGHT, C_ROOT, C_RANGE,
-    C_OCT, C_DEEP, C_JUMP, C_OUT1, C_OUT2, C_CV1, C_CV2, C_SYNC, C_QNT,
-    MAX_CURSOR = C_QNT
+    C_TIME, C_RAIN, C_WIND, C_CLOUDS, C_PICK, C_CPOS, C_SETS, C_SKY, C_MOOD, C_TIGHT, C_ROOT,
+    C_RANGE, C_OCT, C_DEEP, C_JUMP, C_OUT1, C_OUT2, C_CV1, C_CV2, C_SYNC, C_QNT, C_SWING, C_HOLD,
+    MAX_CURSOR = C_HOLD
   };
   enum PondSky { SKY_SUN, SKY_MOON, SKY_CYCLE };
   enum PondOut { O_PITCH, O_DROP, O_PLANT, O_FISH, O_FISHCV, O_CLOUDCV, O_LAST = O_CLOUDCV };
-  enum PondCv { CV_OFF, CV_TIME, CV_RAIN, CV_WIND, CV_JUMP, CV_LAST = CV_JUMP };
+  enum PondCv { CV_OFF, CV_TIME, CV_RAIN, CV_WIND, CV_JUMP, CV_CPOS, CV_LAST = CV_CPOS };
 
   // scene geometry (logical 128x64 canvas)
   static constexpr int kWater = 44;  // water line row
@@ -96,9 +110,13 @@ public:
   void OnDataReceive(uint64_t data);
 
   void Controller() {
+    if (swing_wait && --swing_wait == 0) FireClock();  // a swung clock whose wait is over
     if (Clock(0)) {
-      if (qnt_on) ReleasePending(); // Qnt on: Digital 1 is the clock that held notes wait for
-      else ManualDrop();
+      if (swing_wait) { swing_wait = 0; FireClock(); }  // a late one still waiting goes out now
+      const uint32_t per = ClockCycleTicks(0);
+      const bool late = (beat++ & 1) && swing_i && per;  // every second clock is the "off" beat
+      if (late) { swing_wait = (per * kPondSwingPct[swing_i]) / 100; if (!swing_wait) swing_wait = 1; }
+      else FireClock();
     }
     if (Clock(1)) ForceJump();
 
@@ -111,8 +129,8 @@ public:
     ForEachChannel(ch) {
       switch (out_src[ch]) {
       case O_PITCH: Out(ch, last_pitch); break;
-      case O_DROP: if (trig_drop) ClockOut(ch); break;
-      case O_PLANT: if (trig_plant) ClockOut(ch); break;
+      case O_DROP: if (trig_drop) ClockOut(ch, HoldTicks()); break;
+      case O_PLANT: if (trig_plant) ClockOut(ch, HoldTicks()); break;
       case O_FISH: if (trig_fish) ClockOut(ch); break;
       case O_FISHCV: Out(ch, (fish_h * jump_m * 256) / 10); break;
       case O_CLOUDCV: Out(ch, cloud_cv); break;
@@ -125,6 +143,20 @@ protected:
   void SetHelp();
 
 private:
+  // what a Digital 1 clock does: let the held note out (Qnt on) or drop a drop by hand
+  void FireClock() {
+    if (qnt_on) ReleasePending();
+    else ManualDrop();
+  }
+  // gate length for Drop and Plant outputs
+  int HoldTicks() const {
+    if (!hold_i) return 100;
+    uint32_t per = ClockCycleTicks(0);
+    if (!per) per = 8333; // no clock yet: assume 120 BPM
+    const uint32_t t = (per * kPondHoldPct[hold_i]) / 100;
+    return t < 100 ? 100 : (t > 200000 ? 200000 : int(t));
+  }
+
   int cursor = 0;
 
   // ---- saved settings (see OnDataRequest) ----
@@ -143,11 +175,18 @@ private:
   uint8_t out_src[2] = {O_PITCH, O_DROP};
   uint8_t cv_tgt[2] = {CV_OFF, CV_OFF};
   uint8_t sync_on = 0;
+  uint8_t swing_i = 0;   // 0..3: how late every second clock is
+  uint8_t hold_i = 0;    // 0..2: gate length of Drop/Plant
+  uint8_t beat = 0;      // counts Digital 1 clocks, odd ones swing
+  uint32_t swing_wait = 0; // ticks left before a swung clock goes out (0 = none)
   uint8_t qnt_on = 0;    // 1: notes and triggers wait for the next Digital 1 clock
+  uint8_t sets_on = 0;   // 1: each cloud plays only its own set of notes (kPondSet)
+  uint8_t pick_i = 0;    // which cloud the Pos setting moves (not saved)
 
   // ---- values after CV modulation ----
   uint8_t time_m = 7, rain_m = 4, jump_m = 5;
   int8_t wind_m = 1;
+  int cloud_off = 0;       // CV slide of all clouds, in pixels
 
   // ---- simulation state ----
   uint16_t tick = 0;
@@ -155,7 +194,7 @@ private:
   uint32_t sky_acc = 0;    // sun/moon cycle, 24 bits
   uint16_t sky_ph = 0;     // sky_acc >> 8: 0..65535
   int32_t cloud_x[3] = {22 << 16, 70 << 16, 108 << 16}; // centre, 16.16 (exact at any speed); all start on screen
-  struct Drop { int16_t x; int32_t y; uint16_t vy; bool on; };   // y: 16.16, vy: 8.8 px per unit
+  struct Drop { int16_t x; int32_t y; uint16_t vy; bool on; uint8_t src; }; // src: cloud 0..2, 3 = by hand   // y: 16.16, vy: 8.8 px per unit
   struct Ripple { int16_t x; uint32_t r; bool on; };            // r: 16.16
   Drop drops[kMaxDrops] = {};
   Ripple ripples[kMaxRipples] = {};
@@ -189,6 +228,7 @@ private:
   void UpdateMods() {
     time_m = time_i; rain_m = rain_i; jump_m = jump_i;
     wind_m = int8_t(wind_i) - 5;
+    cloud_off = 0;
     ForEachChannel(ch) {
       const int c = cv_tgt[ch];
       if (c == CV_OFF) continue;
@@ -197,6 +237,7 @@ private:
       case CV_RAIN: rain_m = Clamp(rain_m + Proportion(DetentedIn(ch), HEMISPHERE_MAX_INPUT_CV, 9), 0, 9); break;
       case CV_WIND: wind_m = Clamp(wind_m + Proportion(DetentedIn(ch), HEMISPHERE_MAX_INPUT_CV, 5), -5, 5); break;
       case CV_JUMP: jump_m = Clamp(jump_m + Proportion(DetentedIn(ch), HEMISPHERE_MAX_INPUT_CV, 10), 0, 10); break;
+      case CV_CPOS: cloud_off = Clamp(cloud_off + Proportion(DetentedIn(ch), HEMISPHERE_MAX_INPUT_CV, 64), -64, 64); break;
       }
     }
   }
@@ -229,10 +270,11 @@ private:
     }
   }
 
-  void NewDrop(int x, int y) {
+  void NewDrop(int x, int y, int src = 3) {
     for (int i = 0; i < kMaxDrops; ++i) {
       if (!drops[i].on) {
         drops[i].on = true;
+        drops[i].src = uint8_t(src);
         drops[i].x = x;
         drops[i].y = int32_t(y) << 16;
         drops[i].vy = 333 + (NextRand() % 3) * 77; // 1.3, 1.6 or 1.9 px per unit
@@ -240,6 +282,19 @@ private:
       }
     }
   }
+
+  // where cloud i is on screen: its own position plus the CV slide, wrapped round the edges like the wind does
+  int CloudCx(int i) const {
+    const int half = (kPondCloudW[i] >> 1) + 4;
+    int cx = int(cloud_x[i] >> 16) + cloud_off;
+    if (cx < -half) cx += 128 + 2 * half;
+    if (cx > 128 + half) cx -= 128 + 2 * half;
+    return cx;
+  }
+  // the five places a cloud can be put: x = 8 + 28 * slot (slot 0..4)
+  static int SlotOf(int x) { return Clamp((x - 8 + 14) / 28, 0, 4); }
+  int HomeGrid(int i) const { return SlotOf(int(cloud_x[i] >> 16)); }
+  int SelCloud() const { return Clamp(pick_i, 0, clouds_n > 0 ? clouds_n - 1 : 0); }
 
   void NewRipple(int x) {
     for (int i = 0; i < kMaxRipples; ++i) {
@@ -256,16 +311,33 @@ private:
     pend_note = pend_plant = false;
   }
 
+  // semitones above the root of scale degree k (k counts from the root, can run over the octave)
+  int SemiOf(int k) {
+    return (((QuantizerLookup(0, 64 + k) - QuantizerLookup(0, 64)) / 128) % 12 + 12) % 12;
+  }
+
+  // Sets: move note n to the nearest note that belongs to cloud src's set (looking up to four degrees either way)
+  int ToSet(int n, int steps, int src) {
+    const uint16_t mask = kPondSet[src];
+    for (int d = 0; d <= 4; ++d) {
+      for (int s = 0; s < 2; ++s) {
+        const int k = s ? n + d : n - d;
+        if (k < 0 || k >= steps) continue;
+        if ((mask >> SemiOf(k)) & 1u) return k;
+      }
+    }
+    return n;
+  }
+
   // Tight: move note n (a scale degree counted from the root) to the nearest chord tone (root, minor/major 3rd, 5th),
   // looking up to two degrees either way. Notes that are already chord tones stay.
   int Tighten(int n, int steps) {
     if ((NextRand() % 100u) >= uint32_t(kPondTightPct[tight_i])) return n;
-    const int root_p = QuantizerLookup(0, 64);
     for (int d = 0; d <= 2; ++d) {
       for (int s = 0; s < 2; ++s) {
         const int k = s ? n + d : n - d;
         if (k < 0 || k >= steps) continue;
-        const int semi = (((QuantizerLookup(0, 64 + k) - root_p) / 128) % 12 + 12) % 12;
+        const int semi = SemiOf(k);
         if (semi == 0 || semi == 3 || semi == 4 || semi == 7) return k;
       }
     }
@@ -285,13 +357,14 @@ private:
   }
 
   // A raindrop reached the water at column x
-  void OnLand(int x) {
+  void OnLand(int x, int src = 3) {
     x = Clamp(x, 0, 127);
     ApplyScale();
     const int n_oct = OC::Scales::GetScale(applied_scale).num_notes;
     const int steps = n_oct * (range_i + 1);
     int n = (x * steps) >> 7;
-    if (tight_i) n = Tighten(n, steps);
+    if (sets_on && src < 3) n = ToSet(n, steps, src); // a cloud plays its own notes
+    else if (tight_i) n = Tighten(n, steps);
     const int depth = kPondFloor[x];
     const int band = ((depth - 9) * 3) / 7;               // 0 shallow .. 2 deep
     const int oct = base_oct + (2 - band) * deep_i;      // shallow water rings higher
@@ -324,13 +397,13 @@ private:
       cloud_x[i] += int32_t(wind_m) * kPondCloudV[i] * dt; // 16.16: no rounding, same speed both ways
       if (cloud_x[i] > int32_t(128 + half) * 65536) cloud_x[i] = int32_t(-half) * 65536;
       if (cloud_x[i] < int32_t(-half) * 65536) cloud_x[i] = int32_t(128 + half) * 65536;
-      const int cx = int(cloud_x[i] >> 16);
+      const int cx = CloudCx(i);
       const int lo = Clamp(cx - (w >> 1), 0, 128), hi = Clamp(cx + (w >> 1), 0, 128);
       cover += hi - lo;
       const uint32_t p = uint32_t(rain_m) * w * dt / 8u;
       if ((NextRand() & 0xFFFFu) < p) {
         const int x = cx - (w >> 1) + 3 + int(NextRand() % uint32_t(w - 6));
-        if (x > 3 && x < 125) NewDrop(x, kPondCloudY[i] + 1);
+        if (x > 3 && x < 125) NewDrop(x, kPondCloudY[i] + 1, i);
       }
     }
     cloud_cv = Clamp(cover * 60, 0, 7680);
@@ -341,7 +414,7 @@ private:
       drops[i].y += int32_t(drops[i].vy) * dt;
       if ((drops[i].y >> 16) >= kWater) {
         drops[i].on = false;
-        OnLand(drops[i].x);
+        OnLand(drops[i].x, drops[i].src);
       }
     }
 
@@ -446,6 +519,15 @@ FLASHMEM void Pond::OnEncoderMove(int direction) {
   case C_CLOUDS: clouds_n = Clamp(clouds_n + direction, 0, 3); break;
   case C_SKY: sky_mode = Clamp(sky_mode + direction, 0, SKY_CYCLE); break;
   case C_MOOD: mood = Clamp(mood + direction, 0, 4); break;
+  case C_PICK: pick_i = Clamp(pick_i + direction, 0, 2); break;
+  case C_CPOS:
+    if (clouds_n > 0) {
+      const int sel = SelCloud();
+      const int g = Clamp(SlotOf(CloudCx(sel)) + direction, 0, 4);
+      cloud_x[sel] = int32_t(8 + g * 28 - cloud_off) * 65536;
+    }
+    break;
+  case C_SETS: sets_on = sets_on ? 0 : 1; break;
   case C_TIGHT: tight_i = Clamp(tight_i + direction, 0, 4); break;
   case C_ROOT: root = Clamp(root + direction, 0, 11); break;
   case C_RANGE: range_i = Clamp(range_i + direction, 0, 3); break;
@@ -458,10 +540,12 @@ FLASHMEM void Pond::OnEncoderMove(int direction) {
   case C_CV2: cv_tgt[1] = Clamp(cv_tgt[1] + direction, 0, CV_LAST); break;
   case C_SYNC: sync_on = sync_on ? 0 : 1; break;
   case C_QNT: qnt_on = qnt_on ? 0 : 1; pend_note = pend_plant = false; break;
+  case C_SWING: swing_i = Clamp(swing_i + direction, 0, 3); swing_wait = 0; break;
+  case C_HOLD: hold_i = Clamp(hold_i + direction, 0, 2); break;
   }
 }
 
-// 51 of the 64 bits are used.
+// All 64 bits are used (bits 51..63: see below).
 FLASHMEM uint64_t Pond::OnDataRequest() {
   uint64_t data = 0;
   Pack(data, PackLocation{0, 4}, time_i);
@@ -482,6 +566,11 @@ FLASHMEM uint64_t Pond::OnDataRequest() {
   Pack(data, PackLocation{46, 1}, sync_on);
   Pack(data, PackLocation{47, 3}, tight_i);
   Pack(data, PackLocation{50, 1}, qnt_on);
+  // bits 51..63 hold five things as one number: cloud places (0 = default, 1..5 = slot + 1), Sets, Swing, Hold
+  uint32_t w = 0;
+  for (int i = 0; i < 3; ++i) w = w * 6 + (HomeGrid(i) + 1);
+  w = ((w * 2 + sets_on) * 4 + swing_i) * 3 + hold_i;
+  Pack(data, PackLocation{51, 13}, w);
   return data;
 }
 
@@ -505,6 +594,16 @@ FLASHMEM void Pond::OnDataReceive(uint64_t data) {
   tight_i = Clamp(Unpack(data, PackLocation{47, 3}), 0, 4);
   qnt_on = Unpack(data, PackLocation{50, 1}) ? 1 : 0;
   pend_note = pend_plant = false;
+  uint32_t w = Unpack(data, PackLocation{51, 13});
+  hold_i = w % 3; w /= 3;
+  swing_i = w % 4; w /= 4;
+  sets_on = w % 2; w /= 2;
+  static const int kHome[3] = {22, 70, 108}; // where the clouds start when a preset has no position
+  for (int i = 2; i >= 0; --i) {
+    const int v = int(w % 6); w /= 6;
+    cloud_x[i] = int32_t(v ? 8 + (v - 1) * 28 : kHome[i]) * 65536;
+  }
+  swing_wait = 0; beat = 0;
   cursor = Clamp(cursor, 0, MAX_CURSOR);
   applied_scale = -1; // re-send the scale to the quantizer
   time_m = time_i; rain_m = rain_i; jump_m = jump_i; wind_m = int8_t(wind_i) - 5;
@@ -524,6 +623,11 @@ FLASHMEM void Pond::ValueStr(int c, char *buf) const {
   case C_CV2: s = kPondCvLbl[cv_tgt[1]]; break;
   case C_SYNC: s = sync_on ? "On" : "Off"; break;
   case C_QNT: s = qnt_on ? "On" : "Off"; break;
+  case C_SETS: s = sets_on ? "On" : "Off"; break;
+  case C_SWING: s = kPondSwingLbl[swing_i]; break;
+  case C_HOLD: s = kPondHoldLbl[hold_i]; break;
+  case C_CPOS: snprintf(buf, 5, "%d", SlotOf(CloudCx(SelCloud())) + 1); return;
+  case C_PICK: snprintf(buf, 5, "%d", SelCloud() + 1); return;
   case C_TIGHT: s = kPondTightLbl[tight_i]; break;
   default: break;
   }
@@ -557,6 +661,7 @@ FLASHMEM void Pond::DrawRows() const {
   const int first = cursor & ~1;
   for (int k = 0; k < 2; ++k) {
     const int c = first + k;
+    if (c > MAX_CURSOR) break; // an odd number of settings: the last row stands alone
     const int y = 41 + k * 11;
     char buf[8];
     ValueStr(c, buf);
@@ -630,7 +735,7 @@ FLASHMEM void Pond::DrawSky() const {
 // a cloud: outline of three humps on a flat base, cleared inside so it hides the sun and moon
 FLASHMEM void Pond::DrawCloud(int i) const {
   const int w = kPondCloudW[i], y = kPondCloudY[i];
-  const int cx = int(cloud_x[i] >> 16);
+  const int cx = CloudCx(i);
   const int x0 = cx - (w >> 1), x1 = cx + (w >> 1);
   const float hx[3] = {cx - w * 0.28f, float(cx), cx + w * 0.27f};
   const float hy[3] = {y - 1.0f, y - 3.0f, y - 1.0f};
@@ -654,6 +759,12 @@ FLASHMEM void Pond::DrawCloud(int i) const {
   }
   L(x0, y - 2, x0, y); // ends
   L(x1, y - 2, x1, y);
+  // while Pick / Pos is selected, a little arrow under the picked cloud shows which one it is
+  if ((cursor == C_PICK || cursor == C_CPOS) && i == SelCloud()) {
+    P(cx - 2, y + 3); P(cx - 1, y + 3); P(cx, y + 3); P(cx + 1, y + 3); P(cx + 2, y + 3);
+    P(cx - 1, y + 4); P(cx, y + 4); P(cx + 1, y + 4);
+    P(cx, y + 5);
+  }
 }
 
 FLASHMEM void Pond::DrawPlant(int i) const {
