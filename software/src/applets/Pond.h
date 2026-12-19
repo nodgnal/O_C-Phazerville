@@ -38,8 +38,8 @@ static const char *const kPondMoodLbl[5] PROGMEM = { "Maj", "Pent", "Lyd", "Mix"
 
 // The settings are in four groups, each an even number of rows, so a screen (two rows) never mixes groups.
 // Play: what you touch while performing. Mix: phrase and clouds. Sound: set and forget. Patch: jacks.
-static const char *const kPondLabel[26] PROGMEM = {
-  "Rain", "Wind", "Tight", "Sets", "Swng", "Hold", "Latch", "Scene",
+static const char *const kPondLabel[28] PROGMEM = {
+  "Rain", "Wind", "Sway", "SwLen", "Tight", "Sets", "Swng", "Hold", "Latch", "Scene",
   "Phrs", "Cld", "Pick", "Pos",
   "Time", "Mood", "Root", "Rng", "Oct", "Deep", "Jump", "Sky",
   "Out1", "Out2", "CV1", "CV2", "Sync", "Qnt"
@@ -48,6 +48,11 @@ static const char *const kPondGroupLbl[4] PROGMEM = { "Play", "Mix", "Sound", "P
 // Latch: trigger input 2 freezes the last 8 notes into a loop. Tog: each pulse latches or releases.
 // Fish: a pulse latches, and the next fish jump (or another pulse) releases.
 static const char *const kPondLatchLbl[3] PROGMEM = { "Off", "Tog", "Fish" };
+// Sway: the clouds swing left and right in a cycle locked to the clock (what a wind that blows both ways does),
+// so the notes climb and fall in a repeating figure. Sway reads Off, S1..S5 (smooth, a sine slide) or
+// H1..H5 (hop: the clouds jump between two places); the number is how far they swing: 6, 12, 18, 24 or 30 pixels each way.
+// SwLen is the clocks on trigger input 1 for one full swing there and back.
+static const uint8_t kPondSwayLen[6] PROGMEM = { 2, 4, 8, 16, 32, 64 };
 // Phrase: clocks on trigger input 1 between scene changes (0 = by hand only)
 static const uint8_t kPondPhrase[5] PROGMEM = { 0, 8, 16, 32, 64 };
 
@@ -95,7 +100,7 @@ class Pond : public HemisphereApplet {
 public:
   enum PondCursor {
     // Play
-    C_RAIN, C_WIND, C_TIGHT, C_SETS, C_SWING, C_HOLD, C_LATCH, C_SCENE,
+    C_RAIN, C_WIND, C_SWAY, C_SWLEN, C_TIGHT, C_SETS, C_SWING, C_HOLD, C_LATCH, C_SCENE,
     // Mix
     C_PHRASE, C_CLOUDS, C_PICK, C_CPOS,
     // Sound
@@ -128,7 +133,9 @@ public:
 
   void Controller() {
     if (swing_wait && --swing_wait == 0) FireClock();  // a swung clock whose wait is over
+    sway_ph += sway_inc;
     if (Clock(0)) {
+      SwayClock();
       if (swing_wait) { swing_wait = 0; FireClock(); }  // a late one still waiting goes out now
       StepPhrase();
       const uint32_t per = ClockCycleTicks(0);
@@ -265,6 +272,12 @@ private:
   uint8_t scene_i = 0;   // 0 off, 1..4
   uint8_t phrase_i = 0;  // 0 off, else index into kPondPhrase
   uint8_t phrase_ctr = 0;
+  uint8_t sway_i = 0;    // 0 Off, 1..5 smooth, 6..10 hop; the depth is 1..5 either way
+  uint8_t swlen_i = 2;   // index into kPondSwayLen
+  uint8_t sway_clk = 0;  // clocks into the cycle
+  uint32_t sway_ph = 0;  // phase of the cycle, 2^32 = one full swing
+  uint32_t sway_inc = 0; // phase added every Controller tick (set from the clock period)
+  int sway_px = 0;       // how far the sway has moved every cloud, in pixels
   bool latched = false;
   int32_t hist_pitch[8] = {}, loop_pitch[8] = {};
   bool hist_plant[8] = {}, loop_plant[8] = {};
@@ -329,6 +342,33 @@ private:
       case CV_CPOS: cloud_off = Clamp(cloud_off + Proportion(DetentedIn(ch), HEMISPHERE_MAX_INPUT_CV, 64), -64, 64); break;
       }
     }
+    sway_px = SwayNow();
+  }
+
+  // ---- sway: the wind swings both ways in a cycle locked to the clock ----
+  void SwayRate(uint32_t per) {
+    const uint64_t len = kPondSwayLen[swlen_i];
+    sway_inc = uint32_t(4294967296ull / (len * (per ? per : 8333u))); // no clock yet: assume 120 BPM
+  }
+  void SwayClock() {   // every trigger input 1 clock puts the phase back exactly on the beat
+    const uint32_t len = kPondSwayLen[swlen_i];
+    if (++sway_clk >= len) sway_clk = 0;
+    sway_ph = uint32_t((uint64_t(sway_clk) << 32) / len);
+    SwayRate(ClockCycleTicks(0));
+  }
+  // how far the sway has moved the clouds, in pixels. Smooth is a sine slide (centred on where the clouds are),
+  // hop is a square wave (the clouds jump to one side, then the other).
+  int SwayNow() const {
+    if (!sway_i) return 0;
+    const int amp = (sway_i > 5 ? sway_i - 5 : sway_i) * 6;
+    const uint32_t ph = sway_ph >> 16;
+    if (sway_i > 5) return ph < 32768u ? amp : -amp;
+    // sin(2 pi ph) as the parabola 4u(1-|u|), u in Q15 (peaks at exactly 1)
+    const int32_t u = int16_t(uint16_t(ph));
+    const int32_t a = u < 0 ? -u : u;
+    const int32_t c = (4 * a * (32768 - a)) >> 15;
+    const int32_t v = u < 0 ? -c : c;
+    return int((int32_t(amp) * v) / 32768);
   }
 
   // Simulated time per step in 8.8 units. At x1.0 (16/16) this is 120/256 of a unit,
@@ -373,9 +413,9 @@ private:
   }
 
   // where cloud i is on screen: its own position plus the CV slide, wrapped round the edges like the wind does
-  int CloudCx(int i) const {
+  int CloudCx(int i, bool with_sway = true) const {
     const int half = (kPondCloudW[i] >> 1) + 4;
-    int cx = int(cloud_x[i] >> 16) + cloud_off;
+    int cx = int(cloud_x[i] >> 16) + cloud_off + (with_sway ? sway_px : 0);
     if (cx < -half) cx += 128 + 2 * half;
     if (cx > 128 + half) cx -= 128 + 2 * half;
     return cx;
@@ -604,6 +644,7 @@ FLASHMEM void Pond::Start() {
   applied_scale = -1;
   applied_root = -1;
   fish_next = time_acc + (330u << 8);
+  SwayRate(0);
 }
 
 FLASHMEM void Pond::SetHelp() {
@@ -627,6 +668,8 @@ FLASHMEM void Pond::OnEncoderMove(int direction) {
   case C_TIME: time_i = Clamp(time_i + direction, 0, 15); break;
   case C_RAIN: rain_i = Clamp(rain_i + direction, 0, 9); break;
   case C_WIND: wind_i = Clamp(wind_i + direction, 0, 10); break;
+  case C_SWAY: sway_i = Clamp(sway_i + direction, 0, 10); break;
+  case C_SWLEN: swlen_i = Clamp(swlen_i + direction, 0, 5); sway_clk = 0; SwayRate(ClockCycleTicks(0)); break;
   case C_CLOUDS: clouds_n = Clamp(clouds_n + direction, 0, 3); break;
   case C_SKY: sky_mode = Clamp(sky_mode + direction, 0, SKY_CYCLE); break;
   case C_MOOD: mood = Clamp(mood + direction, 0, 4); break;
@@ -634,7 +677,7 @@ FLASHMEM void Pond::OnEncoderMove(int direction) {
   case C_CPOS:
     if (clouds_n > 0) {
       const int sel = SelCloud();
-      const int g = Clamp(SlotOf(CloudCx(sel)) + direction, 0, 4);
+      const int g = Clamp(SlotOf(CloudCx(sel, false)) + direction, 0, 4); // Pos works on the cloud's own place, not where the sway has it right now
       cloud_x[sel] = int32_t(8 + g * 28 - cloud_off) * 65536;
     }
     break;
@@ -718,7 +761,7 @@ FLASHMEM void Pond::OnDataReceive(uint64_t data) {
     cloud_x[i] = int32_t(v ? 8 + (v - 1) * 28 : kHome[i]) * 65536;
   }
   swing_wait = 0; beat = 0;
-  last_n = -1; latch_i = scene_i = phrase_i = phrase_ctr = 0; latched = false; hist_count = hist_head = loop_n = loop_pos = 0;
+  last_n = -1; sway_i = 0; sway_clk = 0; sway_px = 0; latch_i = scene_i = phrase_i = phrase_ctr = 0; latched = false; hist_count = hist_head = loop_n = loop_pos = 0;
   cursor = Clamp(cursor, 0, MAX_CURSOR);
   applied_scale = -1; // re-send the scale to the quantizer
   time_m = time_i; rain_m = rain_i; jump_m = jump_i; wind_m = int8_t(wind_i) - 5;
@@ -744,9 +787,14 @@ FLASHMEM void Pond::ValueStr(int c, char *buf) const {
   case C_LATCH: s = latched ? "LOCK" : kPondLatchLbl[latch_i]; break;
   case C_SCENE: if (!scene_i) s = "Off"; else { snprintf(buf, 5, "%d", scene_i); return; } break;
   case C_PHRASE: if (!phrase_i) s = "Off"; else { snprintf(buf, 5, "%d", kPondPhrase[phrase_i]); return; } break;
-  case C_CPOS: snprintf(buf, 5, "%d", SlotOf(CloudCx(SelCloud())) + 1); return;
+  case C_CPOS: snprintf(buf, 5, "%d", SlotOf(CloudCx(SelCloud(), false)) + 1); return;
   case C_PICK: snprintf(buf, 5, "%d", SelCloud() + 1); return;
   case C_TIGHT: s = kPondTightLbl[tight_i]; break;
+  case C_SWAY:
+    if (!sway_i) s = "Off";
+    else { snprintf(buf, 5, "%c%d", sway_i > 5 ? 'H' : 'S', sway_i > 5 ? sway_i - 5 : int(sway_i)); return; }
+    break;
+  case C_SWLEN: snprintf(buf, 5, "%d", kPondSwayLen[swlen_i]); return;
   default: break;
   }
   if (s[0]) {
