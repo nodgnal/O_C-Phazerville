@@ -95,6 +95,7 @@ using namespace HS;
 #include "Scope.h"
 #include "SyncLFO.h"
 #include "Pond.h"
+#include "Beats.h"
 #include "SequenceX.h"
 #include "Seq32.h"
 // #include "SeqPlay7.h"
@@ -137,7 +138,7 @@ using namespace HS;
 
 #include "../AppletRegistry.h"
 
-constexpr Registry reg = Registry<HemisphereApplet, HS::APPLET_SLOTS  // unused ID's: 5 13 41 55 71 76 79 81 82 86 95 99 (update this list if you free one)
+constexpr Registry reg = Registry<HemisphereApplet, HS::APPLET_SLOTS  // unused ID's: 5 13 41 55 71 76 79 82 86 95 99 (update this list if you free one)
     , DeclareApplet<ADSREG, 8, CAT_MODULATOR>
     , DeclareApplet<ADEG, 34, CAT_MODULATOR>
     , DeclareApplet<MiniASR, 47, CAT_MODULATOR | CAT_QUANTIZER>
@@ -211,6 +212,7 @@ constexpr Registry reg = Registry<HemisphereApplet, HS::APPLET_SLOTS  // unused 
     , DeclareApplet<Scope, 23, CAT_OTHER>
     , DeclareApplet<SyncLFO, 87, CAT_MODULATOR | CAT_CLOCKING>
     , DeclareApplet<Pond, 2, CAT_SEQUENCER | CAT_MODULATOR>
+    , DeclareApplet<Beats, 81, CAT_SEQUENCER | CAT_CLOCKING>
     , DeclareApplet<Seq32, 75, CAT_SEQUENCER>
     // , DeclareApplet<SeqPlay7, 76, CAT_SEQUENCER>
     // , DeclareApplet<SeQuant, 86, CAT_QUANTIZER>
