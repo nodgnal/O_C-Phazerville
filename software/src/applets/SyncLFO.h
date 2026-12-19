@@ -1,7 +1,7 @@
 // SyncLFO: two LFOs that can follow a clock, for Ornament & Crime / Phazerville (Hemisphere).
 //
 // Digital 1: Clock    Digital 2: Reset (always restarts both LFOs)
-// CV 1 / CV 2: assignable (see the third page)
+// CV 1 / CV 2: assignable (set on the last page, under Dcy)
 // Out A: LFO A        Out B: LFO B
 //
 // Sync mode: rate is "beats per cycle" against the clock (16 beats down to 1/16 of a beat).
@@ -67,8 +67,8 @@ public:
     C_SCOPE_SEL, C_SCOPE_WAVE, C_SCOPE_ATT, C_SCOPE_DEC,
     C_PROB_A, C_ATTACK_A, C_DECAY_A,
     C_PROB_B, C_ATTACK_B, C_DECAY_B,
-    C_CV1, C_CV2, C_OPT_MODE, C_OPT_RATE_A, C_OPT_RATE_B, C_OPT_PHASE,
-    MAX_CURSOR = C_OPT_PHASE
+    C_CV1, C_CV2,
+    MAX_CURSOR = C_CV2
   };
 
   enum SyncLFOWave { W_SIN, W_TRI, W_UP, W_DOWN, W_SQR, W_SH, W_RND, W_LAST = W_RND };
@@ -352,7 +352,6 @@ private:
   // ================== screens (flash) ==================
   void DrawPage1() const;
   void DrawPage2() const;
-  void DrawPage3() const;
   void DrawPageScope() const;
   void DrawScope(int y_top, int y_bot, int solid) const;
   int ScopeY(int ch, int x, int mid, int half, uint32_t b_offset) const;
@@ -374,14 +373,14 @@ static const char *const kSyncLfoTargetNames[14] = {
   "None", "Rate A", "Rate B", "Lvl A", "Lvl B", "Off A", "Off B",
   "Phase B", "Prob A", "Prob B", "Atk A", "Atk B", "Dcy A", "Dcy B"
 };
-static const char *const kSyncLfoCursorNames[26] = {
+static const char *const kSyncLfoCursorNames[22] = {
   "Wave A", "Rate A", "Level A", "Offset A",
   "Wave B", "Rate B", "Level B", "Offset B",
   "Phase B", "Mode",
   "LFO", "Wave", "Attack", "Decay",
   "Retrig A", "Attack A", "Decay A",
   "Retrig B", "Attack B", "Decay B",
-  "CV1 To", "CV2 To", "Mode", "Rate A", "Rate B", "Phase B"
+  "CV1 To", "CV2 To"
 };
 
 FLASHMEM void SyncLFO::Start() {
@@ -416,14 +415,14 @@ FLASHMEM void SyncLFO::OnEncoderMove(int direction) {
   case C_SCOPE_WAVE: wave[scope_sel] = Clamp(wave[scope_sel] + direction, 0, W_LAST); break;
   case C_SCOPE_ATT: att_i[scope_sel] = Clamp(att_i[scope_sel] + direction, 0, 7); break;
   case C_SCOPE_DEC: dec_i[scope_sel] = Clamp(dec_i[scope_sel] + direction, 0, 7); break;
-  case C_RATE_A: case C_OPT_RATE_A: rate[0] = Clamp(rate[0] + direction, 0, sync_mode ? 15 : 11); break;
-  case C_RATE_B: case C_OPT_RATE_B: rate[1] = Clamp(rate[1] + direction, 0, sync_mode ? 15 : 11); break;
+  case C_RATE_A: rate[0] = Clamp(rate[0] + direction, 0, sync_mode ? 15 : 11); break;
+  case C_RATE_B: rate[1] = Clamp(rate[1] + direction, 0, sync_mode ? 15 : 11); break;
   case C_LEVEL_A: level_i[0] = Clamp(level_i[0] + direction, 0, 20); break;
   case C_LEVEL_B: level_i[1] = Clamp(level_i[1] + direction, 0, 20); break;
   case C_OFFSET_A: offset_i[0] = Clamp(offset_i[0] + direction, 0, 20); break;
   case C_OFFSET_B: offset_i[1] = Clamp(offset_i[1] + direction, 0, 20); break;
-  case C_PHASE_B: case C_OPT_PHASE: phase_i = (phase_i + direction + 8) & 7; break;
-  case C_MODE: case C_OPT_MODE:
+  case C_PHASE_B: phase_i = (phase_i + direction + 8) & 7; break;
+  case C_MODE:
     sync_mode = !sync_mode;
     if (!sync_mode) {
       rate[0] = Clamp(rate[0], 0, 11);
@@ -490,10 +489,9 @@ FLASHMEM void SyncLFO::View() {
     DrawPageScope();
     return;
   }
-  gfxHeader("SyncLFO", nullptr, 2, false); // plain name: the icon ran into the first letter. (Not applet_name(): _config.h turns that into a macro.)
+  // No title call here: BaseView already drew it. (Drawing it again overlapped the icon + name that the full-screen view adds.)
   if (cursor < C_SCOPE_SEL) DrawPage1();
-  else if (cursor < C_CV1) DrawPage2();
-  else DrawPage3();
+  else DrawPage2();
 }
 
 // Page 1: wave, rate, level and offset for A and B, plus B phase and the sync/free mode
@@ -533,15 +531,18 @@ FLASHMEM void SyncLFO::DrawPage1() const {
   }
 }
 
-// Page 2: retrigger probability, attack and decay, plus a scope
+// Page 2: retrigger probability, attack and decay for A and B, then what CV 1 and CV 2 control.
+// (The full-size scope page covers the scope, so there is no small one here.)
 FLASHMEM void SyncLFO::DrawPage2() const {
-  static const int kRowY[3] = {19, 27, 35};
+  static const int kRowY[5] = {19, 27, 35, 43, 51};
   static const int kColX[2] = {14, 40};
   gfxPrint(kColX[0], 11, "A");
   gfxPrint(kColX[1], 11, "B");
   gfxPrint(0, kRowY[0], "Rg");
   gfxPrint(0, kRowY[1], "At");
   gfxPrint(0, kRowY[2], "Dc");
+  gfxPrint(0, kRowY[3], "C1");
+  gfxPrint(0, kRowY[4], "C2");
 
   for (int ch = 0; ch < 2; ++ch) {
     const int x = kColX[ch];
@@ -549,7 +550,8 @@ FLASHMEM void SyncLFO::DrawPage2() const {
     gfxPrint(x, kRowY[1], int(kSyncLfoAD[att_i[ch] & 7]));
     gfxPrint(x, kRowY[2], int(kSyncLfoAD[dec_i[ch] & 7]));
   }
-  DrawScope(46, 62, 0);
+  gfxPrint(14, kRowY[3], kSyncLfoTargetNames[Clamp(cv_tgt[0], 0, T_LAST)]);
+  gfxPrint(14, kRowY[4], kSyncLfoTargetNames[Clamp(cv_tgt[1], 0, T_LAST)]);
 
   const char *label = kSyncLfoCursorNames[cursor];
   switch (cursor) {
@@ -559,34 +561,8 @@ FLASHMEM void SyncLFO::DrawPage2() const {
   case C_PROB_B:   gfxCursor(kColX[1], kRowY[0] + 8, 24, label); break;
   case C_ATTACK_B: gfxCursor(kColX[1], kRowY[1] + 8, 24, label); break;
   case C_DECAY_B:  gfxCursor(kColX[1], kRowY[2] + 8, 24, label); break;
-  }
-}
-
-// Page 3: what CV 1 and CV 2 control, plus a scope
-FLASHMEM void SyncLFO::DrawPage3() const {
-  // Options page: CV destinations plus the timing settings (repeated from page 1, same values)
-  static const int kRowY[5] = {12, 22, 32, 42, 52};
-  static const int kColX[2] = {14, 40};
-  gfxPrint(0, kRowY[0], "C1");
-  gfxPrint(14, kRowY[0], kSyncLfoTargetNames[Clamp(cv_tgt[0], 0, T_LAST)]);
-  gfxPrint(0, kRowY[1], "C2");
-  gfxPrint(14, kRowY[1], kSyncLfoTargetNames[Clamp(cv_tgt[1], 0, T_LAST)]);
-  gfxPrint(0, kRowY[2], "Md");
-  gfxPrint(14, kRowY[2], sync_mode ? "SYN" : "FRE");
-  gfxPrint(0, kRowY[3], "Rt");
-  gfxPrint(kColX[0], kRowY[3], RateLabel(0));
-  gfxPrint(kColX[1], kRowY[3], RateLabel(1));
-  gfxPrint(0, kRowY[4], "Ph");
-  gfxPrint(14, kRowY[4], int(phase_i) * 45);
-
-  const char *label = kSyncLfoCursorNames[cursor];
-  switch (cursor) {
-  case C_CV1:        gfxCursor(14, kRowY[0] + 8, 42, label); break;
-  case C_CV2:        gfxCursor(14, kRowY[1] + 8, 42, label); break;
-  case C_OPT_MODE:   gfxCursor(14, kRowY[2] + 8, 18, label); break;
-  case C_OPT_RATE_A: gfxCursor(kColX[0], kRowY[3] + 8, 24, label); break;
-  case C_OPT_RATE_B: gfxCursor(kColX[1], kRowY[3] + 8, 24, label); break;
-  case C_OPT_PHASE:  gfxCursor(14, kRowY[4] + 8, 20, label); break;
+  case C_CV1:      gfxCursor(14, kRowY[3] + 8, 42, label); break;
+  case C_CV2:      gfxCursor(14, kRowY[4] + 8, 42, label); break;
   }
 }
 
