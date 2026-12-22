@@ -36,15 +36,23 @@ static const char *const kPondSpeedLbl[16] PROGMEM = {
 static const uint8_t kPondMood[5][2] PROGMEM = { {6, 11}, {15, 16}, {9, 8}, {10, 7}, {13, 14} };
 static const char *const kPondMoodLbl[5] PROGMEM = { "Maj", "Pent", "Lyd", "Mix", "Blue" };
 
-// The settings are in four groups, each an even number of rows, so a screen (two rows) never mixes groups.
-// Play: what you touch while performing. Mix: phrase and clouds. Sound: set and forget. Patch: jacks.
-static const char *const kPondLabel[28] PROGMEM = {
+// The settings live on five pages. The first row of every page is "Page": turn the encoder there to pick a page,
+// press to go into it. Play: what you touch while performing. Mix: phrase, latch and clouds. Tone: set and forget.
+// Jack: what the jacks do. Fine: the small adjustments.
+static const char *const kPondLabel[32] PROGMEM = {
   "Rain", "Wind", "Sway", "SwLen", "Tight", "Sets", "Swng", "Hold", "Latch", "Scene",
   "Phrs", "Cld", "Pick", "Pos",
   "Time", "Mood", "Root", "Rng", "Oct", "Deep", "Jump", "Sky",
-  "Out1", "Out2", "CV1", "CV2", "Sync", "Qnt"
+  "Out1", "Out2", "CV1", "CV2", "Sync", "Qnt",
+  "Feel", "Amt", "Rot", "Page"
 };
-static const char *const kPondGroupLbl[4] PROGMEM = { "Play", "Mix", "Sound", "Patch" };
+static const char *const kPondGroupLbl[5] PROGMEM = { "Play", "Mix", "Tone", "Jack", "Fine" };
+// Feel: how the notes are timed. Free: notes sound when the drop lands (ambient). Grid: notes wait for the next
+// step on the clock grid, and a step with no new drop stays quiet (tight and rhythmic, with rests). Even: steady
+// pulses on the grid; a step with no new drop repeats the last note. Brk: the same, but on a Euclidean pattern.
+// The clock on trigger input 1 steps through 16 steps (a bar of 16ths). Rain decides how often the pitch changes.
+static const char *const kPondFeelLbl[4] PROGMEM = { "Free", "Grid", "Even", "Brk" };
+static const char *const kPondDivLbl[4] PROGMEM = { "/1", "/2", "/4", "/8" };
 // Latch: trigger input 2 freezes the last 8 notes into a loop. Tog: each pulse latches or releases.
 // Fish: a pulse latches, and the next fish jump (or another pulse) releases.
 static const char *const kPondLatchLbl[3] PROGMEM = { "Off", "Tog", "Fish" };
@@ -107,8 +115,12 @@ public:
     C_TIME, C_MOOD, C_ROOT, C_RANGE, C_OCT, C_DEEP, C_JUMP, C_SKY,
     // Patch
     C_OUT1, C_OUT2, C_CV1, C_CV2, C_SYNC, C_QNT,
-    MAX_CURSOR = C_QNT
+    // Feel (new), and the page row
+    C_FEEL, C_AMT, C_ROT, C_PAGE,
+    MAX_CURSOR = C_PAGE
   };
+  enum PondFeel { F_FREE, F_GRID, F_EVEN, F_BREAK };
+  static constexpr int kPages = 5;
   enum PondSky { SKY_SUN, SKY_MOON, SKY_CYCLE };
   enum PondOut { O_PITCH, O_DROP, O_PLANT, O_FISH, O_FISHCV, O_CLOUDCV, O_LAST = O_CLOUDCV };
   enum PondCv { CV_OFF, CV_TIME, CV_RAIN, CV_WIND, CV_JUMP, CV_CPOS, CV_LAST = CV_CPOS };
@@ -128,6 +140,7 @@ public:
   void View();
   void DrawFullScreen() override;
   void OnEncoderMove(int direction);
+  void OnButtonPress() { if (cursor == C_PAGE) { row_i = 1; SyncCursor(); ResetCursor(); } else CursorToggle(); }
   uint64_t OnDataRequest();
   void OnDataReceive(uint64_t data);
 
@@ -138,6 +151,8 @@ public:
       SwayClock();
       if (swing_wait) { swing_wait = 0; FireClock(); }  // a late one still waiting goes out now
       StepPhrase();
+      fire_step = clk_step;                              // which of the 16 steps this clock is
+      clk_step = (clk_step + 1) & 15;
       const uint32_t per = ClockCycleTicks(0);
       const bool late = (beat++ & 1) && swing_i && per;  // every second clock is the "off" beat
       if (late) { swing_wait = (per * kPondSwingPct[swing_i]) / 100; if (!swing_wait) swing_wait = 1; }
@@ -170,10 +185,29 @@ protected:
 private:
   // what a trigger input 1 clock does: let the held note out (Qnt on) or drop a drop by hand
   void FireClock() {
+    if (feel_i) { RhythmFire(); return; }
     if (qnt_on && latched) StepLoop();   // latched: every clock plays the next note of the loop
     else if (qnt_on) ReleasePending();
     else ManualDrop();
   }
+  // ---- Feel: Grid, Even and Brk play on a 16 step pattern counted in trigger input 1 clocks ----
+  // Grid and Even: every 1st, 2nd, 4th or 8th step (Amt), moved along by Rot.
+  // Brk: Amt+1 hits spread as evenly as possible over the 16 steps (a Euclidean pattern), turned by Rot.
+  bool RhythmHit(int step) const {
+    const int st = (step + rot_i) & 15;
+    if (feel_i == F_BREAK) { const int k = Clamp(amt_i, 0, 14) + 1; return ((st * k) & 15) < k; }
+    return (st & ((1 << Clamp(amt_i, 0, 3)) - 1)) == 0;
+  }
+  void RhythmFire() {
+    if (!RhythmHit(fire_step)) return;
+    if (latched) { StepLoop(); return; }
+    if (pend_note) { ReleasePending(); return; }          // a drop has landed since the last hit: a new note
+    if (feel_i != F_GRID && hist_count) {                 // Even and Brk keep time: repeat the last note
+      trig_drop = true;
+      PushHist(last_pitch, false);
+    }                                                     // Grid: no new drop, a rest
+  }
+  int AmtMax() const { return feel_i == F_BREAK ? 14 : 3; }
   // ---- latch: the last 8 notes played become a loop ----
   void PushHist(int pitch, bool plant) {
     hist_pitch[hist_head] = pitch;
@@ -209,13 +243,14 @@ private:
     else ForceJump();                                   // Fish: a jump lets the loop go (StartJump)
   }
   // ---- scenes: four banks of the Play settings and the cloud places ----
-  struct Scene { uint8_t rain, wind, tight, sets, swing, hold; int32_t cx[3]; };
+  struct Scene { uint8_t rain, wind, tight, sets, swing, hold, feel, amt, rot; int32_t cx[3]; };
   Scene Capture() const {
-    Scene c = { rain_i, wind_i, tight_i, sets_on, swing_i, hold_i, { cloud_x[0], cloud_x[1], cloud_x[2] } };
+    Scene c = { rain_i, wind_i, tight_i, sets_on, swing_i, hold_i, feel_i, amt_i, rot_i, { cloud_x[0], cloud_x[1], cloud_x[2] } };
     return c;
   }
   void Recall(const Scene &c) {
     rain_i = c.rain; wind_i = c.wind; tight_i = c.tight; sets_on = c.sets; swing_i = c.swing; hold_i = c.hold;
+    feel_i = c.feel; amt_i = c.amt; rot_i = c.rot;
     for (int k = 0; k < 3; ++k) cloud_x[k] = c.cx[k];
     swing_wait = 0;
   }
@@ -242,7 +277,25 @@ private:
     return t < 100 ? 100 : (t > 200000 ? 200000 : int(t));
   }
 
-  int cursor = 0;
+  // Page select: row_i 0 is the Page row, 1.. are the rows of page_i. cursor is the setting that row stands for.
+  int row_i = 0;
+  uint8_t page_i = 0;
+  int cursor = C_PAGE;
+  static int PageRows(int pg) { static const uint8_t n[kPages] = {7, 5, 8, 6, 5}; return n[pg]; }
+  static int PageRow(int pg, int i) {   // the setting at row i (0-based, after the Page row) of page pg
+    static const uint8_t t[kPages][8] = {
+      {C_FEEL, C_AMT, C_ROT, C_RAIN, C_WIND, C_SWAY, C_SCENE, 0},
+      {C_PHRASE, C_CLOUDS, C_PICK, C_CPOS, C_LATCH, 0, 0, 0},
+      {C_TIME, C_MOOD, C_ROOT, C_RANGE, C_OCT, C_DEEP, C_JUMP, C_SKY},
+      {C_OUT1, C_OUT2, C_CV1, C_CV2, C_SYNC, C_QNT, 0, 0},
+      {C_TIGHT, C_SETS, C_SWING, C_HOLD, C_SWLEN, 0, 0, 0}
+    };
+    return t[pg][i];
+  }
+  void SyncCursor() {
+    row_i = Clamp(row_i, 0, PageRows(page_i));
+    cursor = row_i ? PageRow(page_i, row_i - 1) : int(C_PAGE);
+  }
 
   // ---- saved settings (see OnDataRequest) ----
   uint8_t time_i = 7;    // index into kPondSpeed
@@ -278,6 +331,11 @@ private:
   uint32_t sway_ph = 0;  // phase of the cycle, 2^32 = one full swing
   uint32_t sway_inc = 0; // phase added every Controller tick (set from the clock period)
   int sway_px = 0;       // how far the sway has moved every cloud, in pixels
+  // Feel (performance state like Sway: not saved with the preset)
+  uint8_t feel_i = F_FREE;
+  uint8_t amt_i = 2;     // Grid/Even: 0..3 = every 1st/2nd/4th/8th step. Brk: 0..14 = hits (1..15) in 16 steps
+  uint8_t rot_i = 0;     // 0..15: moves the pattern along
+  uint8_t clk_step = 0, fire_step = 0; // counts trigger input 1 clocks round the 16 steps
   bool latched = false;
   int32_t hist_pitch[8] = {}, loop_pitch[8] = {};
   bool hist_plant[8] = {}, loop_plant[8] = {};
@@ -523,8 +581,8 @@ private:
     }
     NewRipple(x);
     if (latched) {
-      if (!qnt_on) StepLoop();                 // latched, no clock: each landing plays the next loop note
-    } else if (qnt_on) {
+      if (!qnt_on && !feel_i) StepLoop();      // latched, no clock: each landing plays the next loop note
+    } else if (qnt_on || feel_i) {
       pend_pitch = pitch; pend_note = true;
       if (plant_hit) pend_plant = true;
     } else {
@@ -649,7 +707,7 @@ FLASHMEM void Pond::Start() {
 
 FLASHMEM void Pond::SetHelp() {
   //                    "-------" <-- Label size guide
-  help[HELP_DIGITAL1] = qnt_on ? "Clock" : "Drop";
+  help[HELP_DIGITAL1] = (qnt_on || feel_i) ? "Clock" : "Drop";
   help[HELP_DIGITAL2] = latch_i ? "Latch" : "Jump";
   help[HELP_CV1]      = kPondCvLbl[cv_tgt[0]];
   help[HELP_CV2]      = kPondCvLbl[cv_tgt[1]];
@@ -661,7 +719,13 @@ FLASHMEM void Pond::SetHelp() {
 
 FLASHMEM void Pond::OnEncoderMove(int direction) {
   if (!EditMode()) {
-    MoveCursor(cursor, direction, MAX_CURSOR);
+    if (row_i == 0) {                                   // on the Page row the encoder picks the page
+      page_i = Clamp(page_i + direction, 0, kPages - 1);
+      ResetCursor();
+    } else {
+      MoveCursor(row_i, direction, PageRows(page_i));   // runs past the last row back to the Page row
+    }
+    SyncCursor();
     return;
   }
   switch (cursor) {
@@ -686,6 +750,9 @@ FLASHMEM void Pond::OnEncoderMove(int direction) {
   case C_SCENE: SetScene(scene_i + direction); break;
   case C_PHRASE: phrase_i = Clamp(phrase_i + direction, 0, 4); phrase_ctr = 0; break;
   case C_TIGHT: tight_i = Clamp(tight_i + direction, 0, 4); break;
+  case C_FEEL: feel_i = Clamp(feel_i + direction, 0, 3); if (feel_i) amt_i = Clamp(amt_i, 0, AmtMax()); pend_note = pend_plant = false; break;
+  case C_AMT: if (feel_i) amt_i = Clamp(amt_i + direction, 0, AmtMax()); break;
+  case C_ROT: if (feel_i) rot_i = Clamp(rot_i + direction, 0, 15); break;
   case C_ROOT: root = Clamp(root + direction, 0, 11); break;
   case C_RANGE: range_i = Clamp(range_i + direction, 0, 3); break;
   case C_OCT: base_oct = Clamp(base_oct + direction, 0, 4); break;
@@ -760,9 +827,9 @@ FLASHMEM void Pond::OnDataReceive(uint64_t data) {
     const int v = int(w % 6); w /= 6;
     cloud_x[i] = int32_t(v ? 8 + (v - 1) * 28 : kHome[i]) * 65536;
   }
-  swing_wait = 0; beat = 0;
+  swing_wait = 0; beat = 0; clk_step = fire_step = 0;
   last_n = -1; sway_i = 0; sway_clk = 0; sway_px = 0; latch_i = scene_i = phrase_i = phrase_ctr = 0; latched = false; hist_count = hist_head = loop_n = loop_pos = 0;
-  cursor = Clamp(cursor, 0, MAX_CURSOR);
+  row_i = 0; SyncCursor();                        // a loaded preset opens on the Page row (Feel, Amt and Rot are kept)
   applied_scale = -1; // re-send the scale to the quantizer
   time_m = time_i; rain_m = rain_i; jump_m = jump_i; wind_m = int8_t(wind_i) - 5;
 }
@@ -790,6 +857,14 @@ FLASHMEM void Pond::ValueStr(int c, char *buf) const {
   case C_CPOS: snprintf(buf, 5, "%d", SlotOf(CloudCx(SelCloud(), false)) + 1); return;
   case C_PICK: snprintf(buf, 5, "%d", SelCloud() + 1); return;
   case C_TIGHT: s = kPondTightLbl[tight_i]; break;
+  case C_PAGE: s = kPondGroupLbl[page_i]; break;
+  case C_FEEL: s = kPondFeelLbl[feel_i]; break;
+  case C_AMT:
+    if (!feel_i) s = "--";
+    else if (feel_i == F_BREAK) { snprintf(buf, 5, "%d", amt_i + 1); return; }
+    else s = kPondDivLbl[amt_i & 3];
+    break;
+  case C_ROT: if (!feel_i) s = "--"; else { snprintf(buf, 5, "%d", rot_i); return; } break;
   case C_SWAY:
     if (!sway_i) s = "Off";
     else { snprintf(buf, 5, "%c%d", sway_i > 5 ? 'H' : 'S', sway_i > 5 ? sway_i - 5 : int(sway_i)); return; }
@@ -822,12 +897,14 @@ FLASHMEM void Pond::View() {
   DrawRows();
 }
 
-// two parameter rows under the small pond: the cursor picks a pair
+// two rows under the small pond: row 0 of every page is the Page row, so the first screen is Page + the first setting
 FLASHMEM void Pond::DrawRows() const {
-  const int first = cursor & ~1;
+  const int n = PageRows(page_i);
+  const int first = row_i & ~1;
   for (int k = 0; k < 2; ++k) {
-    const int c = first + k;
-    if (c > MAX_CURSOR) break; // an odd number of settings: the last row stands alone
+    const int pos = first + k;
+    if (pos > n) break;                                  // an odd number of rows: the last one stands alone
+    const int c = pos ? PageRow(page_i, pos - 1) : int(C_PAGE);
     const int y = 41 + k * 11;
     char buf[8];
     ValueStr(c, buf);
@@ -835,6 +912,8 @@ FLASHMEM void Pond::DrawRows() const {
     gfxPrint(37, y, buf);
     if (cursor == c) gfxCursor(0, y + 8, 62, kPondLabel[c]);
   }
+  // the page name sits in the header's free space (the edit-mode header would be drawn over it)
+  if (!EditMode()) gfxPrint((hemisphere & 1) ? 2 : 34, 2, kPondGroupLbl[page_i]);
 }
 
 FLASHMEM void Pond::DrawFullScreen() {
@@ -853,7 +932,7 @@ FLASHMEM void Pond::DrawFullScreen() {
   if (EditMode()) graphics.invertRect(0, 1, w, 10);
   else if (CursorBlink()) graphics.drawLine(0, 11, w, 11);
   graphics.setPrintPos(70, 2);
-  graphics.print(kPondGroupLbl[cursor <= C_SCENE ? 0 : (cursor <= C_CPOS ? 1 : (cursor <= C_SKY ? 2 : 3))]);
+  graphics.print(kPondGroupLbl[page_i]);
   graphics.setPrintPos(109, 2);
   graphics.print(IsDay() ? "MAJ" : "min");
   full_ = false;
