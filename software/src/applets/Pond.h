@@ -931,7 +931,7 @@ FLASHMEM void Pond::DrawFullScreen() {
   const int w = 6 * (strlen(kPondLabel[cursor]) + 1 + strlen(buf)) + 1;
   if (EditMode()) graphics.invertRect(0, 1, w, 10);
   else if (CursorBlink()) graphics.drawLine(0, 11, w, 11);
-  graphics.setPrintPos(70, 2);
+  graphics.setPrintPos(76, 2);                       // x 56..72 is where the full-screen frame draws its markers
   graphics.print(kPondGroupLbl[page_i]);
   graphics.setPrintPos(109, 2);
   graphics.print(IsDay() ? "MAJ" : "min");

@@ -650,7 +650,9 @@ FLASHMEM void SyncLFO::DrawFullScreen() {
   const int dc = kSyncLfoAD[dec_i[ch] & 7];
   const int wa_w = (at > 9 ? 3 : 2) * 6 - 1;
   const int dc_w = (dc > 9 ? 3 : 2) * 6 - 1;
-  static const int kX[4] = {0, 20, 52, 88};   // WA/WB, wave, attack, decay
+  // The full-screen frame draws its own arrow/clock markers at x 56..72 on the top row, so that strip stays empty:
+  // WA/WB and the wave on the left, attack and decay on the right.
+  static const int kX[4] = {0, 16, 76, 104};   // WA/WB, wave, attack, decay
 
   graphics.setPrintPos(kX[0], 1); graphics.print("W"); graphics.print(ch ? "B" : "A");
   graphics.setPrintPos(kX[1], 1); graphics.print(kSyncLfoWaveShort[Clamp(wave[ch], 0, W_LAST)]);
