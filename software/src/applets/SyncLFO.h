@@ -85,6 +85,7 @@ public:
 
   void Start();
   void View();
+  void DrawFullScreen() override;
   void OnEncoderMove(int direction);
   uint64_t OnDataRequest();
   void OnDataReceive(uint64_t data);
@@ -354,7 +355,8 @@ private:
   void DrawPage2() const;
   void DrawPageScope() const;
   void DrawScope(int y_top, int y_bot, int solid) const;
-  int ScopeY(int ch, int x, int mid, int half, uint32_t b_offset) const;
+  void DrawScopeAt(int x0, int w, int y_top, int y_bot, int solid) const;
+  int ScopeY(int ch, int x, int w, int mid, int half, uint32_t b_offset) const;
   const char *RateLabel(int ch) const;
 };
 
@@ -596,31 +598,85 @@ FLASHMEM void SyncLFO::DrawPageScope() const {
   }
 }
 
-// y position of one LFO at column x (B is shifted by its phase offset)
-FLASHMEM int SyncLFO::ScopeY(int ch, int x, int mid, int half, uint32_t b_offset) const {
-  const int p16 = x * 1024 + (ch ? int(b_offset >> 16) : 0);
-  const int w = Shape(wave[ch], p16, AttackShare(ch), sh_prev[ch], sh_cur[ch]);
-  return mid - (Clamp(Total(ch, w), -32767, 32767) * half) / 32767;
+// y position of one LFO at column x of a scope w pixels wide (B is shifted by its phase offset)
+FLASHMEM int SyncLFO::ScopeY(int ch, int x, int w, int mid, int half, uint32_t b_offset) const {
+  const int p16 = int((uint32_t(x) * 65536u) / uint32_t(w)) + (ch ? int(b_offset >> 16) : 0);
+  const int w16 = Shape(wave[ch], p16, AttackShare(ch), sh_prev[ch], sh_cur[ch]);
+  return mid - (Clamp(Total(ch, w16), -32767, 32767) * half) / 32767;
 }
 
 // One cycle of each LFO. The "solid" one is a line, the other is dotted.
 // Small bars show where each one is now.
 FLASHMEM void SyncLFO::DrawScope(int y_top, int y_bot, int solid) const {
+  DrawScopeAt(gfx_offset, 64, y_top, y_bot, solid);
+}
+
+// The same scope at any screen position and width, in absolute screen pixels (x0 includes the hemisphere's offset).
+// The half-screen view uses 64 wide; the full-screen view uses 128 wide, or 64 wide in the free half.
+FLASHMEM void SyncLFO::DrawScopeAt(int x0, int w, int y_top, int y_bot, int solid) const {
   const int mid = (y_top + y_bot) / 2;
   const int half = (y_bot - y_top) / 2;
   const uint32_t b_offset = PhaseOffsetB();
   const int dotted = 1 - solid;
   int prev_y = mid;
 
-  for (int x = 0; x < 64; ++x) {
-    const int ys = ScopeY(solid, x, mid, half, b_offset);
-    if (x > 0) gfxLine(x - 1, prev_y, x, ys);
+  for (int x = 0; x < w; ++x) {
+    const int ys = ScopeY(solid, x, w, mid, half, b_offset);
+    if (x > 0) graphics.drawLine(x0 + x - 1, prev_y, x0 + x, ys);
     prev_y = ys;
-    if ((x & 1) == 0) gfxPixel(x, ScopeY(dotted, x, mid, half, b_offset));
+    if ((x & 1) == 0) graphics.setPixel(x0 + x, ScopeY(dotted, x, w, mid, half, b_offset));
   }
 
-  const int xa = int(phase[0] >> 26);
-  const int xb = int((phase[1] + b_offset) >> 26);
-  gfxLine(xa, y_top - 1, xa, y_top + 1);
-  gfxLine(xb, y_bot - 1, xb, y_bot + 1);
+  const int xa = int((uint64_t(phase[0]) * uint32_t(w)) >> 32);
+  const int xb = int((uint64_t(uint32_t(phase[1] + b_offset)) * uint32_t(w)) >> 32);
+  graphics.drawLine(x0 + xa, y_top - 1, x0 + xa, y_top + 1);
+  graphics.drawLine(x0 + xb, y_bot - 1, x0 + xb, y_bot + 1);
+}
+
+// Full-screen view. The scope page gets the whole 128 pixels (that is the page you want big).
+// Page 1 and the last page keep their layout and put the scope in the free half.
+FLASHMEM void SyncLFO::DrawFullScreen() {
+  const bool scope_page = cursor >= C_SCOPE_SEL && cursor <= C_SCOPE_DEC;
+  if (!scope_page) {
+    View();
+    DrawScopeAt(64 - gfx_offset, 64, 14, 62, scope_sel & 1);   // the half this applet is not using
+    for (int x = 0; x < 64; x += 4) graphics.setPixel(64 - gfx_offset + x, 38);
+    return;
+  }
+
+  graphics.clearRect(0, 0, 128, 13); // BaseView drew the title on this applet's side: this page uses the whole top row
+  const int ch = scope_sel & 1;
+  const int at = kSyncLfoAD[att_i[ch] & 7];
+  const int dc = kSyncLfoAD[dec_i[ch] & 7];
+  const int wa_w = (at > 9 ? 3 : 2) * 6 - 1;
+  const int dc_w = (dc > 9 ? 3 : 2) * 6 - 1;
+  static const int kX[4] = {0, 20, 52, 88};   // WA/WB, wave, attack, decay
+
+  graphics.setPrintPos(kX[0], 1); graphics.print("W"); graphics.print(ch ? "B" : "A");
+  graphics.setPrintPos(kX[1], 1); graphics.print(kSyncLfoWaveShort[Clamp(wave[ch], 0, W_LAST)]);
+  char buf[8];
+  snprintf(buf, sizeof(buf), "A%d", at);
+  graphics.setPrintPos(kX[2], 1); graphics.print(buf);
+  snprintf(buf, sizeof(buf), "D%d", dc);
+  graphics.setPrintPos(kX[3], 1); graphics.print(buf);
+
+  for (int x = 0; x < 128; x += 4) graphics.setPixel(x, 38); // centre line
+  DrawScopeAt(0, 128, 14, 62, ch);
+
+  // the cursor, as gfxCursor draws it but without the hemisphere offset
+  int cx = 0, cw = 11;
+  switch (cursor) {
+  case C_SCOPE_SEL:  cx = kX[0]; cw = 11; break;
+  case C_SCOPE_WAVE: cx = kX[1]; cw = 11; break;
+  case C_SCOPE_ATT:  cx = kX[2]; cw = wa_w; break;
+  case C_SCOPE_DEC:  cx = kX[3]; cw = dc_w; break;
+  }
+  SetLabel(kSyncLfoCursorNames[cursor]);
+  SetAux(false);
+  if (EditMode()) graphics.invertRect(cx, 9 - 9, cw, 9);
+  else if (CursorBlink()) {
+    graphics.drawLine(cx, 9, cx + cw - 1, 9);
+    graphics.setPixel(cx, 8);
+    graphics.setPixel(cx + cw - 1, 8);
+  }
 }
