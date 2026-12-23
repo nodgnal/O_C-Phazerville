@@ -535,6 +535,17 @@ class Engine {
     return true;
   }
 
+  // For the pattern view of a PITCH lane: the scale degree (0..RG) and octave jump (-1, 0, +1)
+  // that step `pos` plays, worked out the same way the tick does. Returns false if there is
+  // no pattern yet. The screen calls this, so it never fills the root/fifth cache.
+  FLASHMEM bool StepNote(int l, int pos, int &deg, int &jump) const {
+    const int pl = LeaderOf(l);
+    const PatCache &c = pat_[pl];
+    if (!c.valid || pos < 0 || pos >= c.len) return false;
+    deg = NoteDegree(l, pl, c.seed, c, pos, eff[l], jump, false);
+    return true;
+  }
+
   // Volts*10 helper for the UI.
   static int ToTenthsVolt(int32_t raw, int32_t raw_per_volt_) {
     return (int)((int64_t)raw * 10 / raw_per_volt_);
@@ -715,7 +726,7 @@ class Engine {
   //   RP: walk back while each step says "repeat the one before", then use that step's note
   //   BI: pull the note to the nearest root or fifth inside the range
   //   OJ: +-1 octave on this step only (returned in `jump`)
-  int NoteDegree(int i, int pl, uint16_t sd, const PatCache &c, int pos, const LaneSettings &ls, int &jump) const {
+  int NoteDegree(int i, int pl, uint16_t sd, const PatCache &c, int pos, const LaneSettings &ls, int &jump, bool fill = true) const {
     const int len = c.len ? c.len : 16;
     auto key = [&](int k) { return (uint32_t)k | (uint32_t)c.gen[k] << 5; };
     int src = pos;
@@ -728,7 +739,7 @@ class Engine {
       if (!found) src = 0;                      // every step repeats: the whole pass is one note
     }
     int deg = (int)(Rand32(sd, pl, key(src), 13) % (uint32_t)(ls.range + 1));
-    if (ls.bias && (Rand32(sd, pl, key(src), 17) % 100) < ls.bias) deg = NearestAnchor(i, deg, ls.range);
+    if (ls.bias && (Rand32(sd, pl, key(src), 17) % 100) < ls.bias) deg = NearestAnchor(i, deg, ls.range, fill);
     jump = 0;
     if (ls.octj && (Rand32(sd, pl, key(pos), 15) % 100) < ls.octj)
       jump = (Rand32(sd, pl, key(pos), 16) & 1) ? 1 : -1;
@@ -739,8 +750,9 @@ class Engine {
   // Works for any scale: it asks the quantizer what each degree sounds like. The answer is
   // cached per lane and only worked out again when the scale or root changes,
   // so the tick never makes more than two quantizer calls per note.
-  int NearestAnchor(int i, int deg, int range) const {
+  int NearestAnchor(int i, int deg, int range, bool fill = true) const {
     const uint32_t key = 1u | (uint32_t)eff[i].scale << 8 | (uint32_t)eff[i].root << 16;   // not range: CV may move it
+    if (anchor_key_[i] != key && !fill) return deg;     // the screen never fills the cache (the tick owns it)
     if (anchor_key_[i] != key) {
       const PitchFn f = pitch_fn ? pitch_fn : ChromaticPitch;
       const int32_t semi = raw_per_volt / 12, root = f(i, 64);

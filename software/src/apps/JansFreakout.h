@@ -30,6 +30,10 @@
 #include "HSApplication.h"
 #include "JF_Engine.h"
 
+// App version, shown on the GLOBAL page. Bump it with every change you flash.
+// (Separate from kVersion below, which is the save-data format.)
+#define JF_APP_VERSION "6.2"
+
 // FLASHMEM: screen, menu and save code runs from flash, keeping the fast RAM (RAM1)
 // for the 60 us tick. Never on Controller() or anything the engine calls each tick.
 static_assert(OC_CORE_TIMER_RATE == jf::kTickMicros, "JF_Engine assumes a 60 us tick");
@@ -500,27 +504,107 @@ private:
     }
   }
 
-  // The pattern this lane plays, one column per step (up to 32 at 4 px each):
-  //   tall block = accent, short block = step, dot = rest, bar to the next block = slide/tie.
-  //   The line under the current step moves with the clock. A lane that follows shows its leader's.
+  // ---- pattern view (y 29..37) -----------------------------------------------------------
+  // Each lane type draws the way it sounds. A follower shows its leader's steps in its own style.
+  //   TRIG   drum-machine pads in groups of 4: filled = hit, empty = rest, line above = accent,
+  //          frame = the current step, a small bar between pads = a tie (it adds a hit)
+  //   GATE   the gate trace: each pulse is WD long, a tie stays high into the next step,
+  //          accents rise higher; a dot under every 4th step, a bar under the current one
+  //   PITCH  bars as tall as the note (scale degree 0..RG), a line above = octave up,
+  //          a line below = octave down, a short bar off the top = slide into the next note,
+  //          a thick baseline under the current step
+  //   CV     (other shapes) blocks and dots
+  // Steps are 8 px wide up to 16 steps, 5 px up to 24, 4 px up to 32.
+  static int CellW(int len) { return len <= 16 ? 8 : (len <= 24 ? 5 : 4); }
+  static int CellX(int len) { return len <= 24 ? 1 : 0; }
+
   FLASHMEM void DrawPattern() const {
     uint32_t g, a, t; int len, pos;
-    if (!engine.PatternOf(lane_sel, g, a, t, len, pos)) return;
-    const int w = len <= 16 ? 8 : 4;                      // 16 steps or fewer: 8 px each
+    if (!engine.PatternOf(lane_sel, g, a, t, len, pos) || len < 1) return;
+    const jf::LaneSettings &l = engine.eff[lane_sel];
+    uint32_t snd = 0;                                     // a step sounds if gated, or the step before tied
+    for (int k = 0; k < len; ++k) {
+      const int prev = k == 0 ? len - 1 : k - 1;
+      if (((g >> k) & 1) || ((t >> prev) & 1)) snd |= 1u << k;
+    }
+    a &= snd;
+    pos %= len;
+    if (l.type == jf::TYPE_TRIG) DrawPads(snd, a, t, len, pos);
+    else if (l.type == jf::TYPE_GATE) DrawTrace(snd, a, t & snd, len, pos, l.width);
+    else if (l.shape == jf::SHAPE_PITCH) DrawNotes(snd, t & snd, len, pos, l.range);
+    else DrawBlocks(g, a, t, len, pos);
+  }
+
+  FLASHMEM void DrawPads(uint32_t snd, uint32_t a, uint32_t t, int len, int pos) const {
+    // 16 steps: 6 px pads, 1 px apart, 4 px between groups. 24: 4 px pads. 32: 3 px pads, no groups.
+    const int step = len <= 16 ? 7 : (len <= 24 ? 5 : 4);
+    const int gap = len <= 16 ? 4 : (len <= 24 ? 1 : 0);
+    const int pw = step - 1, x0 = len <= 16 ? 2 : (len <= 24 ? 1 : 0);
+    for (int k = 0; k < len; ++k) {
+      const int x = x0 + k * step + (k / 4) * gap;
+      if ((snd >> k) & 1) gfxRect(x, 31, pw, 6); else gfxFrame(x, 31, pw, 6);
+      if ((a >> k) & 1) gfxRect(x, 29, pw, 1);
+      if (((t >> k) & 1) && ((snd >> k) & 1) && k + 1 < len) gfxRect(x + pw, 33, 1, 2);
+      if (k == pos) gfxFrame(x - 1, 30, pw + 2, 8);
+    }
+  }
+
+  FLASHMEM void DrawTrace(uint32_t snd, uint32_t a, uint32_t held, int len, int pos, int width) const {
+    const int w = CellW(len), x0 = CellX(len), lo = 36;
+    auto top = [&](int k) { return ((a >> k) & 1) ? 29 : 32; };
+    int in_hi = ((held >> (len - 1)) & 1) ? top(len - 1) : -1;   // level carried in from the last step
+    for (int k = 0; k < len; ++k) {
+      const int x = x0 + k * w;
+      if (k % 4 == 0) gfxPixel(x, 37);
+      if (k == pos) gfxRect(x, 37, w - 1, 1);
+      if (!((snd >> k) & 1)) { gfxRect(x, lo, w, 1); in_hi = -1; continue; }
+      const int hi = top(k);
+      if (in_hi < 0) gfxRect(x, hi, 1, lo - hi + 1);            // rise
+      else if (in_hi != hi) gfxRect(x, hi < in_hi ? hi : in_hi, 1, (hi > in_hi ? hi - in_hi : in_hi - hi) + 1);
+      if ((held >> k) & 1) { gfxRect(x, hi, w, 1); in_hi = hi; continue; }   // tie: stay high
+      int pw = w * width / 100;
+      pw = pw < 1 ? 1 : (pw > w - 1 ? w - 1 : pw);
+      gfxRect(x, hi, pw, 1);
+      gfxRect(x + pw - 1, hi, 1, lo - hi + 1);                  // fall
+      gfxRect(x + pw - 1, lo, w - pw + 1, 1);
+      in_hi = -1;
+    }
+  }
+
+  FLASHMEM void DrawNotes(uint32_t snd, uint32_t held, int len, int pos, int range) const {
+    const int w = CellW(len), x0 = CellX(len);
+    const int bw = w >= 8 ? 4 : w - 1;
+    gfxRect(x0, 36, w * len, 1);                                // baseline
+    for (int k = 0; k < len; ++k) {
+      const int x = x0 + k * w, xb = x + (w - bw) / 2;
+      if (k == pos) gfxRect(x, 37, w - 1, 1);
+      int deg = 0, jump = 0;
+      if (!((snd >> k) & 1) || !engine.StepNote(lane_sel, k, deg, jump)) continue;
+      const int h = 1 + (range > 0 ? deg * 5 / range : 0);     // 1..6 px
+      gfxRect(xb, 36 - h, bw, h);
+      if (jump > 0) gfxRect(xb, 29, bw, 1);
+      if (jump < 0) gfxRect(xb, 37, bw, 1);
+      if ((held >> k) & 1) gfxRect(xb + bw, 36 - h, x + w - xb - bw, 1);   // slide into the next note
+    }
+  }
+
+  FLASHMEM void DrawBlocks(uint32_t g, uint32_t a, uint32_t t, int len, int pos) const {
+    const int w = len <= 16 ? 8 : 4;
     for (int k = 0; k < len; ++k) {
       const int x = 1 + k * w;
       if ((g >> k) & 1) {
         gfxRect(x, ((a >> k) & 1) ? 29 : 31, w - 2, ((a >> k) & 1) ? 7 : 5);
-        if ((t >> k) & 1) gfxRect(x + w - 2, 33, 2, 1);     // slide into the next step
+        if ((t >> k) & 1) gfxRect(x + w - 2, 33, 2, 1);
       } else if ((t >> (k == 0 ? len - 1 : k - 1)) & 1) {
-        gfxRect(x, 33, w - 2, 1);                            // a slid-into step still sounds
+        gfxRect(x, 33, w - 2, 1);
       } else {
         gfxPixel(x + w / 2 - 1, 34);
       }
     }
-    const int px = 1 + (pos % len) * w;
-    gfxLine(px, 37, px + w - 3, 37);
+    const int px = 1 + pos * w;
+    gfxRect(px, 37, w - 2, 1);
   }
+
 
   // ---- CV page ------------------------------------------------------------
   FLASHMEM void PrintTarget(int t) const {
@@ -610,6 +694,7 @@ private:
       const int w = g == G_KIT ? 70 : (g == G_LOAD ? 28 : (g == G_RESET ? 32 : (g == G_BANK ? 44 : 70)));
       if (g == gcursor && (!EditMode() || CursorBlink())) gfxInvert(x - 1, y - 1, w, 9);
     }
+    gfxPrint(76, 47, "v" JF_APP_VERSION);                // app version
   }
 };
 
