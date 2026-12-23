@@ -47,6 +47,9 @@ namespace menu = OC::menu;
 #endif
 #include "Backup.h"
 #include "SETTINGS.h"
+#ifndef NO_HEMISPHERE
+#include "JansFreakout.h"   // needs the Hemisphere framework, so not in the MTP slot
+#endif
 
 
 namespace OC {
@@ -70,6 +73,9 @@ static AppContainer<void // this space intentionally left blank
   #else
   , AppHemisphere
   #endif
+#endif
+#ifndef NO_HEMISPHERE
+  , AppJansFreakout
 #endif
 #ifdef ENABLE_APP_CALIBR8OR
   , AppCalibr8or
@@ -147,7 +153,11 @@ static AppContainer<void // this space intentionally left blank
 static_assert(decltype(app_container)::TotalAppDataStorageSize() < AppData::kAppDataSize,
               "Apps use too much EEPROM space!");
 
+#ifndef NO_HEMISPHERE
+static constexpr int DEFAULT_APP_INDEX = 2;   // Jan's Freakout (0 Settings, 1 Quadrants, 2 Jan's)
+#else
 static constexpr int DEFAULT_APP_INDEX = 1;
+#endif
 static constexpr uint16_t DEFAULT_APP_ID = decltype(app_container)::GetAppIDAtIndex<DEFAULT_APP_INDEX>();
 
 }
