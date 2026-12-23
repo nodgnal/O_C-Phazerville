@@ -1,7 +1,11 @@
 // Beats: four ready-made kick + snare beats for live techno, played with EuclidX maths, plus a fifth
 // slot (Hand) that you draw yourself, step by step.
 //
-// Every beat is a pair of Euclidean patterns (Length, Fill, Rotate, Padding: the same four numbers
+// Each jack plays one of four voices you choose: Kick, Snare, Clsd (closed hat) or Open (open hat). The defaults are
+// Out 1 = Kick and Out 2 = Snare, as before. Run two Beats, one on kick + snare and one on closed + open hat, for a kit.
+// Every beat has all four voices. Each jack can also be shifted left or right along the bar (Sh1, Sh2).
+//
+// Every beat's kick and snare is a pair of Euclidean patterns (Length, Fill, Rotate, Padding: the same four numbers
 // EuclidX uses, run through the same EuclideanPattern() function), one for the kick and one for the snare:
 //
 //   1 Flor  four to the floor  kick 16/4/0        snare 16/2/4
@@ -13,12 +17,12 @@
 // trigger input 1: clock (one step per pulse, 16 steps make a bar)
 // trigger input 2: Next beat, Fill, or Reset (setting Trg2)
 // CV 1 / CV 2: assignable (Beat = 0..5V moves up the beats from the one you picked, 1V each; Drop = gate, Fill = gate)
-// Out 1: kick trigger     Out 2: snare trigger
+// Out 1 / Out 2: the voice you picked for each jack (Out1, Out2 rows), moved along the bar by Sh1 / Sh2
 //
 // Nothing changes in the middle of a bar: a new beat, a Drop or a Fill waits for the next switch point,
 // which is every 8, 16 or 32 steps (setting Chg). The pattern itself always stays on the 16 step bar grid.
 //
-// Only Controller, Step, Apply and Rebuild run every tick or step, so only they live in fast memory.
+// Only Controller, Step, Apply, Rebuild and the small mask helpers run every tick or step, so only they live in fast memory.
 // Drawing, menus and saving are FLASHMEM, like the other custom applets.
 
 struct BeatPart { uint8_t len, fill, rot, pad; };
@@ -32,8 +36,16 @@ static const BeatDef kBeatDef[4] PROGMEM = {
   { {16, 4, 0, 0}, {16, 7, 0, 0} },   // Fill: kick keeps the floor, busy snare roll
 };
 static const char *const kBeatName[5] PROGMEM = { "Flor", "Funk", "Brk", "Fill", "Hand" };
-static const char *const kBeatLabel[9] PROGMEM = { "Beat", "Chg", "Drop", "Trg2", "CV1", "CV2", "Step", "Hit", "Load" };
-static const char *const kBeatDropLbl[3] PROGMEM = { "Off", "Kick", "Both" };
+static const char *const kBeatLabel[13] PROGMEM = { "Beat", "Chg", "Drop", "Trg2", "CV1", "CV2", "Out1", "Out2", "Sh1", "Sh2", "Step", "Hit", "Load" };
+static const char *const kBeatDropLbl[3] PROGMEM = { "Off", "Kick", "All" };   // Kick: only the kick voice goes quiet
+static const char *const kBeatVoiceLbl[4] PROGMEM = { "Kick", "Snr", "Clsd", "Open" };
+static const char kBeatVoiceLetter[4] PROGMEM = { 'K', 'S', 'C', 'O' };
+// Hats for each beat (bit n = step n + 1), from memory, so edit to taste. Open hats sit where the closed hat is left out.
+//   Flor: techno, open hat on every offbeat 8th, closed hat on the other 16ths     Funk: 16ths, one open hat late in the bar
+//   Brk:  8ths with a ghost 16th, open hat on the "and" of 4                        Fill: plain 8ths (the snare is busy)
+// The Hand slot uses the Flor hats (only its kick and snare are drawn by you).
+static const uint16_t kBeatClosed[4] PROGMEM = { 0xBBBB, 0xFBFF, 0x1D55, 0x5555 };
+static const uint16_t kBeatOpen[4] PROGMEM = { 0x4444, 0x0400, 0x4000, 0x0000 };
 static const char *const kBeatT2Lbl[3] PROGMEM = { "Next", "Fill", "Rst" };
 static const char *const kBeatCvLbl[4] PROGMEM = { "Off", "Beat", "Drop", "Fill" };
 static const char *const kBeatHitLbl[4] PROGMEM = { "Off", "Kick", "Snr", "Both" };
@@ -45,7 +57,8 @@ static const uint16_t kHandSnare = (1u << 4) | (1u << 7) | (1u << 12) | (1u << 1
 
 class Beats : public HemisphereApplet {
 public:
-  enum BeatsCursor { C_BEAT, C_CHG, C_DROP, C_T2, C_CV1, C_CV2, C_STEP, C_HIT, C_LOAD, MAX_CURSOR = C_LOAD };
+  enum BeatsCursor { C_BEAT, C_CHG, C_DROP, C_T2, C_CV1, C_CV2, C_OUT1, C_OUT2, C_SH1, C_SH2, C_STEP, C_HIT, C_LOAD, MAX_CURSOR = C_LOAD };
+  enum BeatsVoice { V_KICK, V_SNARE, V_CLOSED, V_OPEN, V_LAST = V_OPEN };
   enum { SLOT_FILL = 3, SLOT_HAND = 4, SLOT_LAST = SLOT_HAND };
   enum BeatsT2 { T2_NEXT, T2_FILL, T2_RESET, T2_LAST = T2_RESET };
   enum BeatsCv { CV_OFF, CV_BEAT, CV_DROP, CV_FILL, CV_LAST = CV_FILL };
@@ -83,6 +96,8 @@ private:
   uint8_t drop_i = 0;                      // 0 Off, 1 Kick, 2 Both
   uint8_t t2_i = T2_NEXT;
   uint8_t cv_tgt[2] = { CV_BEAT, CV_DROP };
+  uint8_t out_v[2] = { V_KICK, V_SNARE };    // the voice each jack plays
+  int8_t shift[2] = { 0, 0 };                // each jack's pattern moved along the bar: -8 (earlier) .. +7 (later)
   uint16_t hand[2] = { kHandKick, kHandSnare };  // the drawn beat: kick, snare (bit n = step n + 1)
 
   // ---- editing the drawn beat (not saved) ----
@@ -95,7 +110,7 @@ private:
   uint8_t cur_beat = 0;                    // beat in use since the last switch point
   uint8_t cur_drop = 0;                    // Drop in use since the last switch point
   bool cur_fill = false;                   // the fill beat is playing because of a Fill request
-  uint16_t mask[2] = {0, 0};               // 16 step patterns: kick, snare
+  uint16_t mask[4] = {0, 0, 0, 0};         // 16 step patterns, one per voice: kick, snare, closed hat, open hat
 
   // ---- requests waiting for the next switch point ----
   bool fill_once = false;                  // a trigger input 2 pulse asked for one fill
@@ -149,8 +164,8 @@ private:
     if ((pos % ChgLen()) == 0) Apply();
     const int s = pos % kBar;
     ForEachChannel(ch) {
-      if (cur_drop == 2 || (cur_drop == 1 && ch == 0)) continue;  // dropped: stay quiet
-      if ((mask[ch] >> s) & 1u) ClockOut(ch);
+      if (Dropped(ch)) continue;                                  // dropped: stay quiet
+      if ((JackMask(ch) >> s) & 1u) ClockOut(ch);
     }
     play_s = s;
     pos = (pos + 1) % kWrap;
@@ -166,12 +181,24 @@ private:
   }
 
   void Rebuild() {
-    if (cur_beat == SLOT_HAND) { mask[0] = hand[0]; mask[1] = hand[1]; return; }
-    ForEachChannel(ch) {
-      const BeatPart &p = ch ? kBeatDef[cur_beat].snare : kBeatDef[cur_beat].kick;
-      mask[ch] = EuclideanPattern(p.len, p.fill, p.rot, p.pad) & 0xFFFFu;
+    const int hats = cur_beat == SLOT_HAND ? 0 : cur_beat;      // Hand plays the Flor hats
+    mask[V_CLOSED] = kBeatClosed[hats];
+    mask[V_OPEN] = kBeatOpen[hats];
+    if (cur_beat == SLOT_HAND) { mask[V_KICK] = hand[0]; mask[V_SNARE] = hand[1]; return; }
+    for (int v = 0; v < 2; ++v) {
+      const BeatPart &p = v ? kBeatDef[cur_beat].snare : kBeatDef[cur_beat].kick;
+      mask[v] = EuclideanPattern(p.len, p.fill, p.rot, p.pad) & 0xFFFFu;
     }
   }
+
+  // what jack ch plays: its voice's pattern moved along the bar (later when shift is positive, wrapping round)
+  uint16_t JackMask(int ch) const {
+    const unsigned n = unsigned(shift[ch]) & 15u;
+    const uint32_t m = mask[out_v[ch]];
+    return uint16_t(((m << n) | (m >> (16u - n))) & 0xFFFFu);
+  }
+  // a Drop of "Kick" silences the kick voice, "All" silences everything
+  bool Dropped(int ch) const { return cur_drop == 2 || (cur_drop == 1 && out_v[ch] == V_KICK); }
 
   // ---- drawing (all FLASHMEM, see below) ----
   void Box(int x, int y, int w, int h) const { graphics.drawRect(x + (full_ ? 0 : gfx_offset), y, w, h); }
@@ -203,8 +230,8 @@ FLASHMEM void Beats::SetHelp() {
   help[HELP_DIGITAL2] = t2_i == T2_NEXT ? "Next" : (t2_i == T2_FILL ? "Fill" : "Reset");
   help[HELP_CV1]      = kBeatCvLbl[cv_tgt[0]];
   help[HELP_CV2]      = kBeatCvLbl[cv_tgt[1]];
-  help[HELP_OUT1]     = "Kick";
-  help[HELP_OUT2]     = "Snare";
+  help[HELP_OUT1]     = kBeatVoiceLbl[out_v[0]];
+  help[HELP_OUT2]     = kBeatVoiceLbl[out_v[1]];
   help[HELP_EXTRA1]   = "Enc: Select/Edit";
   help[HELP_EXTRA2]   = "     Parameters";
 }
@@ -221,6 +248,10 @@ FLASHMEM void Beats::OnEncoderMove(int direction) {
   case C_T2: t2_i = BClamp(t2_i + direction, 0, T2_LAST); break;
   case C_CV1: cv_tgt[0] = BClamp(cv_tgt[0] + direction, 0, CV_LAST); break;
   case C_CV2: cv_tgt[1] = BClamp(cv_tgt[1] + direction, 0, CV_LAST); break;
+  case C_OUT1: out_v[0] = BClamp(out_v[0] + direction, 0, V_LAST); break;
+  case C_OUT2: out_v[1] = BClamp(out_v[1] + direction, 0, V_LAST); break;
+  case C_SH1: shift[0] = BClamp(shift[0] + direction, -8, 7); break;
+  case C_SH2: shift[1] = BClamp(shift[1] + direction, -8, 7); break;
   case C_STEP: step_i = BClamp(step_i + direction, 0, kBar - 1); break;
   case C_HIT: {
     // Off, Kick, Snr, Both for the chosen step. You hear the change at once if Hand is playing.
@@ -254,6 +285,8 @@ FLASHMEM void Beats::LoadHand(int k) {
 
 // Bits 0..11 are the six settings. Bit 12 is the top bit of Beat (so Beats saved before Hand existed still load).
 // Bits 13..28 are the Hand kick, 29..44 the Hand snare, and bit 45 says Hand was saved (otherwise it starts as Amen).
+// Bits 46..57 (new): Out1 (2 bits), Out2 (2 bits, stored as voice XOR 1), Sh1 and Sh2 (4 bits each, two's complement).
+// Every one of them is 0 in a preset saved before they existed, and 0 means Kick, Snare, no shift: the old behaviour.
 FLASHMEM uint64_t Beats::OnDataRequest() {
   uint64_t data = 0;
   Pack(data, PackLocation{0, 2}, beat_i & 3);
@@ -266,6 +299,10 @@ FLASHMEM uint64_t Beats::OnDataRequest() {
   Pack(data, PackLocation{13, 16}, hand[0]);
   Pack(data, PackLocation{29, 16}, hand[1]);
   Pack(data, PackLocation{45, 1}, 1);
+  Pack(data, PackLocation{46, 2}, out_v[0]);
+  Pack(data, PackLocation{48, 2}, out_v[1] ^ 1);
+  Pack(data, PackLocation{50, 4}, unsigned(shift[0]) & 15u);
+  Pack(data, PackLocation{54, 4}, unsigned(shift[1]) & 15u);
   return data;
 }
 
@@ -276,6 +313,12 @@ FLASHMEM void Beats::OnDataReceive(uint64_t data) {
   t2_i = BClamp(Unpack(data, PackLocation{6, 2}), 0, T2_LAST);
   cv_tgt[0] = BClamp(Unpack(data, PackLocation{8, 2}), 0, CV_LAST);
   cv_tgt[1] = BClamp(Unpack(data, PackLocation{10, 2}), 0, CV_LAST);
+  out_v[0] = BClamp(Unpack(data, PackLocation{46, 2}), 0, V_LAST);
+  out_v[1] = BClamp(Unpack(data, PackLocation{48, 2}) ^ 1, 0, V_LAST);
+  for (int ch = 0; ch < 2; ++ch) {
+    const int raw = int(Unpack(data, PackLocation{50 + 4 * ch, 4}));
+    shift[ch] = raw >= 8 ? raw - 16 : raw;
+  }
   if (Unpack(data, PackLocation{45, 1})) {
     hand[0] = Unpack(data, PackLocation{13, 16}) & 0xFFFFu;
     hand[1] = Unpack(data, PackLocation{29, 16}) & 0xFFFFu;
@@ -299,6 +342,13 @@ FLASHMEM void Beats::ValueStr(int c, char *buf) const {
   case C_T2: s = kBeatT2Lbl[t2_i]; break;
   case C_CV1: s = kBeatCvLbl[cv_tgt[0]]; break;
   case C_CV2: s = kBeatCvLbl[cv_tgt[1]]; break;
+  case C_OUT1: s = kBeatVoiceLbl[out_v[0]]; break;
+  case C_OUT2: s = kBeatVoiceLbl[out_v[1]]; break;
+  case C_SH1: case C_SH2: {
+    const int v = shift[c == C_SH2];
+    snprintf(buf, 5, v > 0 ? "+%d" : "%d", v);
+    return;
+  }
   case C_STEP: snprintf(buf, 5, "%d", step_i + 1); return;
   case C_HIT: s = kBeatHitLbl[HitAt(step_i)]; break;
   case C_LOAD: s = kBeatLoadLbl[load_i]; break;
@@ -311,14 +361,15 @@ FLASHMEM void Beats::ValueStr(int c, char *buf) const {
 // While you edit the Hand beat (Step and Hit rows) the grid shows Hand, with a marker over the chosen step.
 FLASHMEM void Beats::DrawGrid(int x0, int y0, int stride, int cw, int ch_h, int gap) const {
   const bool ed = Editing();
-  const uint16_t *m = ed ? hand : mask;
   const int ox = full_ ? 0 : gfx_offset;
   ForEachChannel(ch) {
     const int y = y0 + ch * (ch_h + gap);
-    const bool muted = !ed && ((cur_drop == 2) || (cur_drop == 1 && ch == 0));
+    // while editing Hand the rows are its kick and snare; otherwise they are what each jack plays now
+    const uint16_t row = ed ? hand[ch] : JackMask(ch);
+    const bool muted = !ed && Dropped(ch);
     for (int s = 0; s < kBar; ++s) {
       const int x = x0 + s * stride;
-      if ((m[ch] >> s) & 1u) {
+      if ((row >> s) & 1u) {
         if (muted) Hollow(x, y, cw, ch_h);
         else Box(x, y, cw, ch_h);
       } else {
@@ -407,9 +458,12 @@ FLASHMEM void Beats::DrawFullScreen() {
     }
   }
 
-  // the two rows: K and S, then the playhead
-  graphics.setPrintPos(0, 20); graphics.print("K");
-  graphics.setPrintPos(0, 35); graphics.print("S");
+  // the two rows: one per jack (K S C or O), then the playhead
+  ForEachChannel(ch) {
+    const char lt[2] = { Editing() ? "KS"[ch] : kBeatVoiceLetter[out_v[ch]], 0 };
+    graphics.setPrintPos(0, 20 + ch * 15);
+    graphics.print(lt);
+  }
   DrawGrid(9, 19, 7, 6, 10, 5);
 
   // the five beats: the one playing is inverted, the one waiting has an underline
