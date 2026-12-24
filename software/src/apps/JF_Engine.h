@@ -118,7 +118,7 @@ enum ModParam : uint8_t {
 struct ModInfo { const char *name; int16_t lo, hi; };
 static_assert(JM_COUNT <= 32, "Engine::modded is a 32-bit mask: one bit per CV-steerable setting");
 static const ModInfo kModInfo[JM_COUNT] = {
-  {"DN", 0, 14}, {"RG", 0, 24}, {"PB", 0, 100}, {"LV", -100, 100}, {"OF", -100, 100},
+  {"DN", 0, 7}, {"RG", 0, 24}, {"PB", 0, 100}, {"LV", -100, 100}, {"OF", -100, 100},
   {"WD", 1, 100}, {"SL", 0, 100}, {"AC", 0, 100}, {"TI", 0, 100},
   {"PL", 0, 32},      // pulses: the top is the lane's step count
   {"SD", 0, 255},     // seed: moves by up to +-255 and wraps, so CV picks a different pattern
@@ -239,7 +239,7 @@ struct LaneSettings {            // saved
   // --- v2: lane types, 3PO-style patterns, pitch
   uint8_t type = TYPE_CV;        // LaneType
   uint8_t src = SRC_EUCLID;      // PatSrc
-  uint8_t density = 7;           // 3PO density 0..14 (7 = sparsest, 0 and 14 = busiest)
+  uint8_t density = 0;           // 3PO density 0..7 (0 = sparsest, 7 = every step). Before v7.6: 0..14, 7 sparsest
   uint8_t accent = 0;            // 0..100, 50 = TB-3PO's accent rate
   uint8_t tie = 0;               // 0..100, 50 = TB-3PO's slide rate
   uint8_t range = 7;             // PITCH: highest scale degree above the root, 0..24
@@ -573,6 +573,17 @@ class Engine {
     pend_seed_[pl] = n; pend_[pl] = n != lane[pl].seed;
     return true;
   }
+  // A seed typed in by number (PATTERN page, v7.7): waits for the bar's 1 like a roll and goes
+  // into the same history, so a turn back undoes it. Locked lanes refuse.
+  FLASHMEM bool SetSeed(int l, uint16_t v) {
+    const int pl = LeaderOf(l);
+    if (lane[pl].lock) return false;
+    const uint16_t cur = TargetSeed(pl);
+    if (v == cur) return true;
+    PushHistory(pl, cur);
+    pend_seed_[pl] = v; pend_[pl] = v != lane[pl].seed;
+    return true;
+  }
   FLASHMEM bool UndoSeed(int l) {
     const int pl = LeaderOf(l);
     if (lane[pl].lock || hist_n_[pl] == 0) return false;
@@ -637,7 +648,7 @@ class Engine {
       g.ratio = (uint8_t)FindRatio(4, 1);
       g.width = 50; g.level = 30; g.prob = 100;
       g.preset = kEuclidOff; g.steps = 16; g.pulses = 0; g.rot = 0;
-      g.density = 10; g.accent = 50; g.tie = 50;
+      g.density = 3; g.accent = 50; g.tie = 50;
       LaneSettings &p = lane[1];             // the pitch lane: follows lane 1's pattern
       p.type = TYPE_CV; p.shape = SHAPE_PITCH; p.follow = 1;
       p.preset = kEuclidOff; p.steps = 0; p.pulses = 0; p.rot = 0;
@@ -785,8 +796,8 @@ class Engine {
   };
   PatCache pat_[kLanes];
 
-  static int DensityProb(int d) {                 // TB-3PO: 10 + |density-7| * 14
-    int p = 10 + (d > 7 ? d - 7 : 7 - d) * 14;
+  static int DensityProb(int d) {                 // TB-3PO: 10 + busyness * 14 (TB-3PO shows it as |-7..+7|)
+    int p = 10 + d * 14;
     return p > 100 ? 100 : p;
   }
 
@@ -815,9 +826,17 @@ class Engine {
       bool hit;
       if (p.src == SRC_3PO) hit = (Rand32(p.seed, pl, (uint32_t)i | (uint32_t)c.gen[i] << 5, 10) % 100) < dp;
       else hit = EuclidHit((uint32_t)i, p.steps, p.pulses, p.rot);
-      la = (Rand32(p.seed, pl, (uint32_t)i | (uint32_t)c.gen[i] << 5, 11) % 100) < (la ? apc : ap);
-      lt = (Rand32(p.seed, pl, (uint32_t)i | (uint32_t)c.gen[i] << 5, 12) % 100) < (lt ? tpc : tp);
-      g |= (uint32_t)hit << i; a |= (uint32_t)la << i; t |= (uint32_t)lt << i;
+      // 3PO rolls an accent and a tie on every step, as TB-3PO does. A Euclid pattern is sparse, so
+      // it rolls them only on its hits (v7.4): AC and TI then give about the same rate per played
+      // step on both sources. Rests carry no accent or tie; la / lt keep the last hit's roll for
+      // the "less consecutive" rule.
+      bool ai = false, ti = false;
+      if (p.src == SRC_3PO || hit) {
+        la = (Rand32(p.seed, pl, (uint32_t)i | (uint32_t)c.gen[i] << 5, 11) % 100) < (la ? apc : ap);
+        lt = (Rand32(p.seed, pl, (uint32_t)i | (uint32_t)c.gen[i] << 5, 12) % 100) < (lt ? tpc : tp);
+        ai = la; ti = lt;
+      }
+      g |= (uint32_t)hit << i; a |= (uint32_t)ai << i; t |= (uint32_t)ti << i;
     }
     c.gate = g; c.acc = a; c.tie = t;
   }

@@ -38,33 +38,40 @@
 // Outputs: 1-8 = lanes 1-8.
 //
 // Controls:
-//   left encoder turn   select lane (lane page) / select setting (global page)
+//   left encoder turn   select lane (lane page) / select setting (global page) / PLAY: see below
 //   right encoder turn  move cursor over the lane's settings, or change the
 //                       value while editing
 //   right encoder press start / stop editing the highlighted setting
-//   left encoder press  next page of the lane: SOUND, PATTERN, MOD, SCOPE (CV lanes)
+//   right encoder hold  on the PATTERN page's Seed row: type a seed by number (see below)
 //   left encoder hold   mute / unmute the selected lane
 //   Z press (bolt)      run / stop (stop rewinds every lane to step 1). The app starts stopped.
-//   A press (UP)        next lane page (SOUND, PATTERN, MOD, SCOPE), like a left press;
+//   A press (UP)        next lane page (SOUND, PATTERN, MOD, SCOPE);
 //                       on the CV or GLOBAL page it goes back to the lane pages
 //   B press (DOWN)      cycle LANE -> PLAY -> CV -> GLOBAL
 //   X press             drop every lane set to "X drop" at once; press again: back on the next bar
 //   Y press             previous page: GLOBAL -> CV -> PLAY -> LANE
 //   Y hold              FREAKOUT: every unlocked lane rolls a new seed on the next bar
-// PLAY page: the live page. Left turn picks lane 1-8 or ALL, left press / A the next / previous
-// setting (Seed, Density, Steps, Probability, Drift, Tie, Slide, Repeat, Octave jump, X drop),
+// PLAY page: the live page. Left turn scrolls the settings (Seed, Density, Steps, Probability, Drift,
+// Tie, Slide, Repeat, Octave jump, X drop); a left press switches the left knob to lanes (turn = lane
+// 1-8 or ALL) until the next left press. A goes back one setting.
 // right turn changes it at once (Seed: right rolls a new random seed, left goes back), right press
-// = Seed: roll, X drop: toggle, others: back to the default.
+// = Seed: roll, X drop: toggle, others: back to the default. On ALL a turn moves every lane by the
+// same amount and remembers the shape: a lane pinned at an end comes back when you turn back.
+// Seed (PATTERN page, v7.7): edit the Seed row and it works like PLAY: right turn rolls a new random
+// seed, left turn goes back through the last 8 (the same history as PLAY). Hold the right encoder on
+// the Seed row to type a number: the left encoder picks a digit, the right encoder changes it, a right
+// press sets it, B / Y / A cancel. Rolled and typed seeds land on the next bar's 1 (stopped: at once);
+// a locked lane refuses both.
 // Seed bank: every lane keeps 4 seeds (A-D). BK picks one, CP copies the current seed to
 // another bank, BANK on the global page switches every lane at once. A switch lands on the
-// first step of the next pass of the pattern.
+// next bar's 1.
 
 #include "HSApplication.h"
 #include "JF_Engine.h"
 
 // App version, shown on the GLOBAL page. Bump it with every change you flash.
 // (Separate from kVersion below, which is the save-data format.)
-#define JF_APP_VERSION "7.3"
+#define JF_APP_VERSION "7.7"
 
 // FLASHMEM: screen, menu and save code runs from flash, keeping the fast RAM (RAM1)
 // for the 60 us tick. Never on Controller() or anything the engine calls each tick.
@@ -161,7 +168,17 @@ public:
 
   // ---- UI --------------------------------------------------------------
   FLASHMEM void OnEncoderL(int dir) {
-    if (page == PAGE_PLAY) {                              // lanes 1-8, then ALL
+    if (SeedEntry()) {                                    // typing a seed: pick the digit
+      seed_digit = (int8_t)constrain(seed_digit + (dir > 0 ? 1 : -1), 0, 4);
+      ResetCursor();
+      return;
+    }
+    if (page == PAGE_PLAY && !play_lanes) {               // settings mode: scroll the settings
+      play_set = (int8_t)((play_set + (dir > 0 ? 1 : PS_COUNT - 1)) % PS_COUNT);
+      play_snap_ok = false;
+      return;
+    }
+    if (page == PAGE_PLAY) {                              // lane mode: lanes 1-8, then ALL
       int p = play_all ? jf::kLanes : lane_sel;
       p = constrain(p + (dir > 0 ? 1 : -1), 0, jf::kLanes);
       play_all = p == jf::kLanes;
@@ -187,6 +204,7 @@ public:
   }
 
   FLASHMEM void OnEncoderR(int dir) {
+    if (SeedEntry()) { SeedDigit(dir > 0 ? 1 : -1); return; }   // typing a seed: change the digit
     if (page == PAGE_PLAY) { PlayTurn(dir); return; }   // no edit mode: a turn changes it at once
     if (EditMode()) {
       if (page == PAGE_CV) EditCv(cv_cursor, dir);
@@ -211,6 +229,11 @@ public:
   }
 
   FLASHMEM void OnPressR() {
+    if (SeedEntry()) {                                    // typing a seed: set it (lands on the bar's 1)
+      engine.SetSeed(lane_sel, seed_num);
+      seed_digit = -1; isEditing = false;
+      return;
+    }
     if (page == PAGE_PLAY) { PlayPress(); return; }
     if (page == PAGE_CV) { CursorToggle(); return; }
     if (page == PAGE_LANE && (lane_page == LP_MOD || lane_page == LP_SCOPE)) { CursorToggle(); return; }
@@ -246,10 +269,13 @@ public:
     CursorToggle();
   }
 
-  // Left press: next page of this lane (SOUND, PATTERN, MOD, and SCOPE on a CV lane). Hold: mute or unmute the lane.
+  // Left press: on PLAY it switches the left knob between settings and lanes. Elsewhere it does
+  // nothing (v7.5: A steps the lane pages). Hold: mute or unmute the lane.
   FLASHMEM void OnPressL() {
-    if (page == PAGE_PLAY) { play_set = (int8_t)((play_set + 1) % PS_COUNT); return; }
-    if (page != PAGE_LANE) return;
+    if (page == PAGE_PLAY) play_lanes = !play_lanes;
+  }
+  // A on a lane page: the next page of this lane (SOUND, PATTERN, MOD, and SCOPE on a CV lane).
+  FLASHMEM void NextLanePage() {
     lp_cursor[lane_page] = cursor;
     lane_page = (int8_t)((lane_page + 1) % LP_COUNT);
     if (lane_page == LP_SCOPE && !HasScope(lane_sel)) lane_page = LP_SOUND;
@@ -260,6 +286,26 @@ public:
       cursor = (int8_t)constrain((int)cursor, 0, n - 1);
     }
     isEditing = false;
+  }
+
+  // Hold right on the PATTERN page's Seed row: type a seed by number, digit by digit.
+  FLASHMEM void OnHoldR() {
+    if (SeedEntry()) return;                              // already typing: keep the digits
+    if (page != PAGE_LANE || ShownPage() != LP_PATTERN || CurrentParam() != P_SEED) return;
+    if (engine.lane[engine.LeaderOf(lane_sel)].lock) return;            // a locked lane keeps its seed
+    seed_num = engine.TargetSeed(lane_sel);
+    seed_digit = 0; isEditing = false;
+    ResetCursor();
+  }
+  FLASHMEM bool SeedEntry() const { return seed_digit >= 0; }
+  FLASHMEM void SeedDigit(int step) {                   // one digit up or down, 0-9 wrapping, top 65535
+    uint32_t p = 1;                                       // the digit's place: 10000 for digit 0 .. 1 for digit 4
+    for (int k = seed_digit; k < 4; ++k) p *= 10;
+    const int d = (int)((seed_num / p) % 10);
+    uint32_t n = seed_num - (uint32_t)d * p + (uint32_t)((d + step + 10) % 10) * p;
+    if (n > 65535u) n = 65535u;
+    seed_num = (uint16_t)n;
+    ResetCursor();
   }
 
   FLASHMEM void OnHoldL() {
@@ -274,19 +320,24 @@ public:
     if (!engine.running) { engine.reset_req = 1; engine.StopExt(); }
   }
 
-  // A (UP): the lane pages from a button. On a lane page: the next one, like a left press.
+  // A (UP): the lane pages from a button. On a lane page: the next one.
   // On PLAY: the previous setting. On the CV or GLOBAL page: back to the lane pages.
   FLASHMEM void OnPressA() {
-    if (page == PAGE_PLAY) play_set = (int8_t)((play_set + PS_COUNT - 1) % PS_COUNT);
-    else if (page == PAGE_LANE) OnPressL();
+    seed_digit = -1;                                      // cancels typing a seed
+    if (page == PAGE_PLAY) { play_set = (int8_t)((play_set + PS_COUNT - 1) % PS_COUNT); play_snap_ok = false; }
+    else if (page == PAGE_LANE) NextLanePage();
     else { page = PAGE_LANE; isEditing = false; }
   }
 
   FLASHMEM void OnPressDown() {                     // B: LANE -> PLAY -> CV -> GLOBAL -> LANE
+    play_snap_ok = false;                           // leaving PLAY commits what you hear
+    play_lanes = false;                             // and the left knob starts on settings next time
+    seed_digit = -1;                                // cancels typing a seed
     page = (int8_t)((page + 1) % PAGE_COUNT);
     isEditing = false;
   }
   FLASHMEM void OnPressY() {                        // Y: the other way, GLOBAL -> CV -> PLAY -> LANE
+    play_snap_ok = false; play_lanes = false; seed_digit = -1;
     page = (int8_t)((page + PAGE_COUNT - 1) % PAGE_COUNT);
     isEditing = false;
   }
@@ -296,12 +347,13 @@ public:
   // This is the point of lane types: a trigger lane never shows scales, a pitch
   // lane never shows trigger length, and a lane that follows another does not show
   // timing or pattern settings it does not use.
-  // Each lane has three list pages (left press or A steps through them; a CV lane adds SCOPE,
+  // Each lane has three list pages (A steps through them; a CV lane adds SCOPE,
   // drawn by DrawScopePage, not here):
   //   SOUND    what the lane sounds like: type, shape, width, skew, attack, decay, level, offset,
   //            the pitch settings, X drop, mute
-  //   PATTERN  when it plays: ratio, pattern, accents, ties, phase, probability, loop, seed bank,
-  //            drift, lock, follow
+  //   PATTERN  when it plays, grouped by job (v7.7): the pattern (source, seed, Euclid or density,
+  //            steps, rotate), the feel (accent, tie, probability, drift), keep it (lock, bank,
+  //            copy seed), timing (ratio, phase, loop), then follow
   //   MOD      the 8 CV inputs as seen from this lane (built in DrawLaneMods, not here)
   // A follower's PATTERN page shows only FL: its timing and pattern come from the leader.
   FLASHMEM int BuildList(int l, int8_t *o, int lp) const {
@@ -324,17 +376,18 @@ public:
       }
       o[n++] = P_XDROP;
       o[n++] = P_MUTE;
-    } else if (lp == LP_PATTERN) {
+    } else if (lp == LP_PATTERN) {                      // v7.7: grouped by job
       if (!fol) {
-        o[n++] = P_RATIO;
-        o[n++] = P_SRC;
+        o[n++] = P_SRC;                                   // the pattern
+        o[n++] = P_SEED;
         if (s.src == jf::SRC_EUCLID) { o[n++] = P_EUCLID; o[n++] = P_STEPS; o[n++] = P_PULSES; o[n++] = P_ROT; }
         else { o[n++] = P_DENS; o[n++] = P_STEPS; o[n++] = P_ROT; }
-        if (s.type != jf::TYPE_CV) o[n++] = P_ACC;
+        if (s.type != jf::TYPE_CV) o[n++] = P_ACC;        // the feel
         if (s.type != jf::TYPE_CV || pitch) o[n++] = P_TIE;
-        o[n++] = P_PHASE; o[n++] = P_PROB; o[n++] = P_LOOP; o[n++] = P_BANK; o[n++] = P_SEED; o[n++] = P_COPY;
+        o[n++] = P_PROB;
         if (s.src == jf::SRC_3PO) o[n++] = P_DRIFT;
-        o[n++] = P_LOCK;
+        o[n++] = P_LOCK; o[n++] = P_BANK; o[n++] = P_COPY;   // keep it
+        o[n++] = P_RATIO; o[n++] = P_PHASE; o[n++] = P_LOOP;  // timing
       }
       o[n++] = P_FOLLOW;
     }
@@ -359,7 +412,19 @@ private:
   int8_t page = PAGE_LANE;
   int8_t play_set = 0;            // PLAY page: which setting (PlaySet)
   bool play_all = false;          // PLAY page: ALL lanes instead of lane_sel
-  int8_t lane_page = LP_SOUND;    // SOUND, PATTERN, MOD or SCOPE (left press or A steps through them)
+  bool play_lanes = false;        // PLAY page: the left knob picks lanes (true) or scrolls settings
+  // PLAY page, ALL: the shape. The first turn takes a snapshot of every lane's value; after that
+  // a turn moves one group offset and each lane plays snapshot + offset, held in range.
+  bool play_snap_ok = false;      // false = take a new snapshot on the next ALL turn
+  int8_t play_snap_set = -1;      // which setting the snapshot is of
+  uint8_t play_snap_mask = 0;     // which lanes it holds
+  int8_t play_snap[jf::kLanes] = {0};          // values
+  int8_t play_snap_aux[jf::kLanes] = {0};      // Steps: rotate
+  int8_t play_snap_aux2[jf::kLanes] = {0};     // Steps (Euclid): pulses
+  int16_t play_off = 0;           // the group offset
+  int8_t lane_page = LP_SOUND;    // SOUND, PATTERN, MOD or SCOPE (A steps through them)
+  int8_t seed_digit = -1;         // typing a seed (hold right on Seed): the digit 0-4, -1 = not typing
+  uint16_t seed_num = 0;          // the number being typed
   int8_t lp_cursor[LP_COUNT] = {0, 0, 0, 0};
   int8_t mod_cursor = 0;          // MOD page: input * 3 + field
   int8_t scope_cursor = 0;        // SCOPE page: shape, width, attack, decay, skew, dotted lane
@@ -455,11 +520,11 @@ private:
         if (l.src == jf::SRC_3PO) l.rot = (uint8_t)constrain(l.rot + dir, 0, (l.steps ? l.steps : 16) - 1);
         else engine.SetEuclid(lane_sel, l.steps, l.pulses, l.rot + dir);
         break;
-      case P_DENS:   l.density = (uint8_t)constrain(l.density + dir, 0, 14); break;
+      case P_DENS:   l.density = (uint8_t)constrain(l.density + dir, 0, 7); break;
       case P_ACC:    l.accent  = (uint8_t)constrain(l.accent + dir, 0, 100); break;
       case P_TIE:    l.tie     = (uint8_t)constrain(l.tie + dir, 0, 100); break;
       case P_LOOP:   l.loop    = constrain(l.loop + dir, 0, 32); break;
-      case P_SEED:   l.seed    = (uint16_t)(l.seed + dir); engine.CancelSeed(lane_sel); break;
+      case P_SEED:   if (dir > 0) engine.RollSeed(lane_sel); else engine.UndoSeed(lane_sel); break;   // like PLAY (v7.7)
       case P_BANK:   engine.SelectBank(lane_sel, l.bank + step); break;
       case P_COPY:   copy_to = (int8_t)constrain(copy_to + step, 0, 3); break;
       case P_RANGE:  l.range   = (uint8_t)constrain(l.range + dir, 0, 24); break;
@@ -561,7 +626,8 @@ private:
         if (len >= 0) gfxRect(mid, 22, len + 1, 4); else gfxRect(mid + len, 22, -len, 4);
         gfxPixel(mid, 21);
       }
-      if (i == lane_sel && page != PAGE_CV && page != PAGE_GLOBAL && !(page == PAGE_PLAY && play_all)) gfxInvert(x + 1, 11, 14, 8);
+      // the selected lane is inverted; on PLAY only while the left knob is on lanes (and not on ALL)
+      if (i == lane_sel && page != PAGE_CV && page != PAGE_GLOBAL && (page != PAGE_PLAY || (play_lanes && !play_all))) gfxInvert(x + 1, 11, 14, 8);
     }
   }
 
@@ -716,7 +782,7 @@ private:
     const jf::LaneSettings &L = engine.lane[t];
     max = 100;
     switch (ps) {
-      case PS_DENS:   max = 7; return L.density > 7 ? L.density - 7 : 7 - L.density;   // how busy
+      case PS_DENS:   max = 7; return L.density;          // 0 sparsest .. 7 every step
       case PS_STEPS:  max = 32; return L.src == jf::SRC_3PO ? (L.steps ? L.steps : 16) : L.steps;
       case PS_PROB:   return L.prob;
       case PS_DRIFT:  return L.drift;
@@ -732,11 +798,7 @@ private:
     jf::LaneSettings &L = engine.lane[t];
     switch (play_set) {
       case PS_SEED:   if (dir > 0) engine.RollSeed(t); else engine.UndoSeed(t); break;
-      case PS_DENS: {                                     // right = busier, on whichever side it is
-        const bool low = L.density < 7;
-        const int b = constrain((low ? 7 - L.density : L.density - 7) + dir, 0, 7);
-        L.density = (uint8_t)(low ? 7 - b : 7 + b);
-      } break;
+      case PS_DENS:   L.density = (uint8_t)constrain(L.density + dir, 0, 7); break;
       case PS_STEPS:
         if (L.src == jf::SRC_3PO) {
           const int len = constrain((L.steps ? L.steps : 16) + dir, 1, 32);
@@ -760,7 +822,7 @@ private:
     jf::LaneSettings &L = engine.lane[t];
     switch (play_set) {
       case PS_SEED:   engine.RollSeed(t); break;          // Seed: a press is a roll
-      case PS_DENS:   L.density = 10; break;              // +3
+      case PS_DENS:   L.density = 3; break;
       case PS_STEPS:  if (L.src == jf::SRC_3PO) { L.steps = 16; if (L.rot >= 16) L.rot = 0; } else engine.SetEuclid(t, 16, L.pulses, L.rot); break;
       case PS_PROB:   L.prob = 100; break;
       case PS_DRIFT:  L.drift = 0; break;
@@ -785,8 +847,64 @@ private:
     }
     return n;
   }
-  FLASHMEM void PlayTurn(int dir) { int8_t t[jf::kLanes]; const int n = PlayTargets(t); for (int k = 0; k < n; ++k) PlayEdit(t[k], dir); }
-  FLASHMEM void PlayPress() { int8_t t[jf::kLanes]; const int n = PlayTargets(t); for (int k = 0; k < n; ++k) PlayDefault(t[k]); }
+  // Value range of a number setting on PLAY.
+  FLASHMEM static void PlayRange(int ps, int &lo, int &hi) {
+    lo = ps == PS_STEPS ? 1 : 0;
+    hi = ps == PS_DENS ? 7 : (ps == PS_STEPS ? 32 : 100);
+  }
+  // Set a number setting to an absolute value; aux / aux2 come from the snapshot.
+  FLASHMEM void PlaySet(int t, int v, int aux, int aux2) {
+    jf::LaneSettings &L = engine.lane[t];
+    switch (play_set) {
+      case PS_DENS:   L.density = (uint8_t)v; break;
+      case PS_STEPS:
+        if (L.src == jf::SRC_3PO) { L.steps = (uint8_t)v; L.rot = (uint8_t)(aux < v ? aux : 0); }
+        else engine.SetEuclid(t, v, aux2, aux);           // pulses and rotate come back with the steps
+        break;
+      case PS_PROB:   L.prob   = (uint8_t)v; break;
+      case PS_DRIFT:  L.drift  = (uint8_t)v; break;
+      case PS_TIE:    L.tie    = (uint8_t)v; break;
+      case PS_SLIDE:  L.slew   = (uint8_t)v; break;
+      case PS_REPEAT: L.repeat = (uint8_t)v; break;
+      case PS_OCTJ:   L.octj   = (uint8_t)v; break;
+      default: break;
+    }
+  }
+  // ALL on a number setting: move the group offset, each lane = snapshot + offset, held in range.
+  // A new snapshot is taken when there is none, it is of another setting or other lanes, or any lane
+  // no longer plays what the snapshot says (it was edited somewhere else). The offset stops once
+  // every lane is pinned at the same end, so there are no dead clicks.
+  FLASHMEM void PlayTurnAll(const int8_t *t, int n, int dir) {
+    int lo, hi, mx = 1; PlayRange(play_set, lo, hi);
+    uint8_t mask = 0;
+    for (int k = 0; k < n; ++k) mask |= (uint8_t)(1u << t[k]);
+    bool ok = play_snap_ok && play_snap_set == play_set && play_snap_mask == mask;
+    for (int k = 0; k < n && ok; ++k) {
+      const int want = constrain(play_snap[t[k]] + play_off, lo, hi);
+      ok = PlayValue(play_set, t[k], mx) == want;
+    }
+    if (!ok) {
+      for (int k = 0; k < n; ++k) {
+        const jf::LaneSettings &L = engine.lane[t[k]];
+        play_snap[t[k]] = (int8_t)PlayValue(play_set, t[k], mx);
+        play_snap_aux[t[k]] = (int8_t)L.rot;
+        play_snap_aux2[t[k]] = (int8_t)L.pulses;
+      }
+      play_off = 0; play_snap_ok = true; play_snap_set = play_set; play_snap_mask = mask;
+    }
+    int smin = hi, smax = lo;
+    for (int k = 0; k < n; ++k) { const int v = play_snap[t[k]]; if (v < smin) smin = v; if (v > smax) smax = v; }
+    play_off = (int16_t)constrain(play_off + dir, lo - smax, hi - smin);
+    for (int k = 0; k < n; ++k)
+      PlaySet(t[k], constrain(play_snap[t[k]] + play_off, lo, hi), play_snap_aux[t[k]], play_snap_aux2[t[k]]);
+  }
+  FLASHMEM void PlayTurn(int dir) {
+    int8_t t[jf::kLanes]; const int n = PlayTargets(t);
+    if (play_all && play_set != PS_SEED && play_set != PS_XDROP) { if (n) PlayTurnAll(t, n, dir); return; }
+    play_snap_ok = false;
+    for (int k = 0; k < n; ++k) PlayEdit(t[k], dir);
+  }
+  FLASHMEM void PlayPress() { play_snap_ok = false; int8_t t[jf::kLanes]; const int n = PlayTargets(t); for (int k = 0; k < n; ++k) PlayDefault(t[k]); }
 
   FLASHMEM void DrawPlay() const {
     DrawPattern();
@@ -815,6 +933,7 @@ private:
     if (banner) { gfxPrint(37, 37, "FREAKOUT!"); gfxInvert(30, 33, 68, 15); }
     // bottom row: full name, then the value
     gfxPrint(1, 55, PlayName(play_set));
+    if (!play_lanes) { int n = 0; for (const char *c = PlayName(play_set); *c; ++c) ++n; gfxInvert(0, 54, n * 6 + 1, 9); }   // left knob on settings
     ValText v;
     if (play_all) v.Add("ALL");
     else {
@@ -829,7 +948,7 @@ private:
             v.Add((int)L.seed);
             if (engine.SeedPending(t)) { v.Add(">"); v.Add((int)engine.TargetSeed(t)); }
             break;
-          case PS_DENS: { const int d = (int)L.density - 7; if (d > 0) v.Add("+"); v.Add(d); } break;
+          case PS_DENS:  v.Add(PlayValue(play_set, t, max)); break;    // 0 sparsest .. 7 every step
           case PS_STEPS: v.Add(PlayValue(play_set, t, max)); break;
           case PS_SLIDE: v.Add((int)L.slew); break;
           case PS_XDROP: v.Add(L.xdrop ? (engine.x_drop ? "OUT" : "ON") : "OFF"); break;
@@ -896,15 +1015,16 @@ private:
       case P_STEPS:  v.Add((int)(l.steps ? l.steps : (l.src == jf::SRC_3PO ? 16 : 0))); break;
       case P_PULSES: v.Add((int)l.pulses); break;
       case P_ROT:    v.Add((int)l.rot); break;
-      case P_DENS: {                                      // shown as -7..+7, like TB-3PO
-        const int d = (int)l.density - 7;
-        if (d > 0) v.Add("+");
-        v.Add(d);
-      } break;
+      case P_DENS:   v.Add((int)l.density); break;      // 0 sparsest .. 7 every step (v7.6)
       case P_ACC:    v.Add((int)l.accent); break;
       case P_TIE:    v.Add((int)l.tie); break;
       case P_LOOP:   if (l.loop) v.Add((int)l.loop); else v.Add("OFF"); break;
       case P_SEED:
+        if (SeedEntry() && idx == cursor) {               // typing: all 5 digits, the one being set inverted
+          v = ValText();
+          for (uint32_t dp = 10000; dp; dp /= 10) v.Add((int)((seed_num / dp) % 10));
+          break;
+        }
         v.Add((int)l.seed);
         if (engine.SeedPending(lane_sel)) { v.Add(">"); v.Add((int)engine.TargetSeed(lane_sel)); }   // waits for the bar
         break;
@@ -937,6 +1057,7 @@ private:
       default: break;
     }
     gfxPrint(124 - v.n * 6, y, v.b);
+    if (SeedEntry() && idx == cursor && p == P_SEED) { gfxInvert(124 - 5 * 6 + seed_digit * 6 - 1, y - 1, 7, 9); return; }
     if (idx == cursor && (!EditMode() || CursorBlink())) gfxInvert(0, y - 1, 126, 9);
   }
 
@@ -1202,7 +1323,8 @@ FLASHMEM size_t AppJansFreakout::SaveAppData(util::StreamBufferWriter &s) const 
     s.Write(l.offset); s.Write(l.phase); s.Write(l.prob); s.Write(l.steps);
     s.Write(l.pulses); s.Write(l.rot); s.Write(l.preset); s.Write(l.loop);
     s.Write(l.seed); s.Write(l.mute);
-    s.Write(l.type); s.Write(l.src); s.Write(l.density); s.Write(l.accent);
+    uint8_t dn = (uint8_t)(7 + l.density);              // stored the old way (7..14), so format 8 stays
+    s.Write(l.type); s.Write(l.src); s.Write(dn); s.Write(l.accent);
     s.Write(l.tie); s.Write(l.range); s.Write(l.trans); s.Write(l.oct);
     s.Write(l.slew); s.Write(l.follow); s.Write(l.scale); s.Write(l.root);
     s.Write(l.drift); s.Write(l.lock);
@@ -1274,7 +1396,7 @@ FLASHMEM size_t AppJansFreakout::RestoreAppData(util::StreamBufferReader &s) {
     l.seed   = seed;
     l.mute   = mute ? 1 : 0;
     l.src    = src < jf::SRC_COUNT ? src : (uint8_t)jf::SRC_EUCLID;
-    l.density = density <= 14 ? density : 7;
+    l.density = density <= 14 ? (uint8_t)(density > 7 ? density - 7 : 7 - density) : 0;   // old -7..+7 -> 0..7, same sound
     l.accent = accent <= 100 ? accent : 0;
     l.tie    = tie <= 100 ? tie : 0;
     l.range  = range <= 24 ? range : 7;
@@ -1321,6 +1443,7 @@ void AppJansFreakout::Process(OC::IOFrame *ioframe) {
 
 FLASHMEM void AppJansFreakout::HandleAppEvent(OC::AppEvent event) {
   mod_clean = 0;                                          // a Z or A chord may have opened a menu
+  seed_digit = -1;                                        // and a menu cancels typing a seed
   if (event == OC::APP_EVENT_RESUME) Resume();
 }
 
@@ -1363,6 +1486,10 @@ FLASHMEM void AppJansFreakout::HandleButtonEvent(const UI::Event &event) {
   }
   if (UI::EVENT_BUTTON_LONG_PRESS == event.type && OC::CONTROL_BUTTON_Y == event.control) {
     engine.Freakout();                                    // hold Y: new seeds on the next bar
+    return;
+  }
+  if (UI::EVENT_BUTTON_LONG_PRESS == event.type && OC::CONTROL_BUTTON_R == event.control) {
+    OnHoldR();                                            // hold right on Seed: type a number
     return;
   }
   if (UI::EVENT_BUTTON_LONG_PRESS == event.type && OC::CONTROL_BUTTON_L == event.control) {
