@@ -412,7 +412,8 @@ class Engine {
   // Call after a lane's scale or root changed in the quantizer.
   void ScaleChanged(int l) { if (l >= 0 && l < kLanes) anchor_key_[l] = 0; }
 
-  void ResetPosition() {
+  // Back to step 1 on every lane. clear_drift = false keeps any drifted pattern (used by stop).
+  void ResetPosition(bool clear_drift = true) {
     for (int i = 0; i < kLanes; ++i) anchor_key_[i] = 0;
     beat = 0; frac = 0;
     ext_idx_ = 0; ext_synced_once_ = false;   // next clock pulse lands on position 0
@@ -420,15 +421,17 @@ class Engine {
     for (int i = 0; i < kLanes; ++i) play_bank_[i] = eff[i].bank & 3;
     ApplyMods();
     for (int i = 0; i < kLanes; ++i) {        // back to the base pattern, unless it is locked
-      if (eff[i].lock && pat_[i].valid) continue;
+      pat_[i].last_adv = 0xFFFFFFFFu;
+      if (!clear_drift || (eff[i].lock && pat_[i].valid)) continue;
       for (int k = 0; k < 32; ++k) pat_[i].gen[k] = 0;
-      pat_[i].last_adv = 0xFFFFFFFFu; pat_[i].valid = false;
+      pat_[i].valid = false;
     }
     for (int i = 0; i < kLanes; ++i) { st[i].cycle = 0; st[i].resync = true; st[i].held = st[i].prev_held = false; BeginCycle(i); }
   }
 
   // External clock pulse (one per call).
   void ExtPulse() {
+    if (!running) return;                                 // stopped: clock pulses do not move anything
     uint32_t ppqn = ext_ppqn ? ext_ppqn : 1;
     if (ext_synced_once_) {
       // beats per tick = (1/ppqn beat) / ticks since last pulse
@@ -445,8 +448,13 @@ class Engine {
 
   void StopExt() { ext_synced_once_ = false; }
 
+  // A rewind asked for by the screen code: done at the start of the next tick, so it never
+  // happens halfway through one. 1 = back to step 1 keeping drift (stop), 2 = full reset.
+  volatile uint8_t reset_req = 0;
+
   // Called once per ISR tick.
   void Tick() {
+    if (reset_req) { const uint8_t r = reset_req; reset_req = 0; ResetPosition(r == 2); }
     if (running) {
       if (ext_sync) {
         uint32_t ppqn = ext_ppqn ? ext_ppqn : 1;
