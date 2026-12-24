@@ -91,9 +91,10 @@ inline int32_t ChromaticPitch(int, int note) { return (int32_t)(note - 64) * 128
 enum ModParam : uint8_t {
   JM_DENSITY, JM_RANGE, JM_PROB, JM_LEVEL, JM_OFFSET, JM_WIDTH,
   JM_SLEW, JM_ACCENT, JM_TIE, JM_PULSES, JM_SEED, JM_BANK,
-  JM_OCTJ, JM_REPEAT, JM_BIAS, JM_SKEW, JM_COUNT
+  JM_OCTJ, JM_REPEAT, JM_BIAS, JM_SKEW, JM_ATTACK, JM_DECAY, JM_COUNT
 };
 struct ModInfo { const char *name; int16_t lo, hi; };
+static_assert(JM_COUNT <= 32, "Engine::modded is a 32-bit mask: one bit per CV-steerable setting");
 static const ModInfo kModInfo[JM_COUNT] = {
   {"DN", 0, 14}, {"RG", 0, 24}, {"PB", 0, 100}, {"LV", -100, 100}, {"OF", -100, 100},
   {"WD", 1, 100}, {"SL", 0, 100}, {"AC", 0, 100}, {"TI", 0, 100},
@@ -101,7 +102,8 @@ static const ModInfo kModInfo[JM_COUNT] = {
   {"SD", 0, 255},     // seed: moves by up to +-255 and wraps, so CV picks a different pattern
   {"BK", 0, 3},       // seed bank A-D: a CV or gate picks the bank (switches on the next pass)
   {"OJ", 0, 100}, {"RP", 0, 100}, {"BI", 0, 100},
-  {"SK", -100, 100}   // skew of a CV shape
+  {"SK", -100, 100},  // skew of a CV shape
+  {"AK", 1, 100}, {"DK", 1, 100}   // attack and decay of a CV shape, % of the cycle
 };
 // target: 0 = off, 1..8 = that lane, 9 = all lanes
 static constexpr int kModTargetAll = kLanes + 1;
@@ -239,6 +241,9 @@ struct LaneSettings {            // saved
   // --- v7: performance mute group
   uint8_t xdrop = 0;             // 1 = this lane drops out when X is pressed
   int8_t  skew = 0;              // CV shapes: -100..100, bends the cycle (0 = as drawn)
+  // --- v8: attack and decay of CV shapes, % of the cycle (50 / 50 = the whole cycle, as drawn)
+  uint8_t att = 50;              // 1..100: the rising half of the shape takes this much of the cycle
+  uint8_t dec = 50;              // 1..100: the falling half takes this much; the rest of the cycle rests
 };
 
 struct LaneState {               // runtime only
@@ -298,7 +303,7 @@ class Engine {
   LaneSettings eff[kLanes];
   ModSlot mod[kLanes];           // one per CV input
   int32_t cv_in[kLanes] = {0};   // raw CV, 1536 per volt, set by the wrapper every tick
-  uint16_t modded[kLanes] = {0}; // bit p set = setting p of this lane is moved by CV (for the display)
+  uint32_t modded[kLanes] = {0}; // bit p set = setting p of this lane is moved by CV (for the display)
 
   // For the display: the knob value and the live (modulated) value of one setting.
   int KnobValue(int l, int p) const { return GetMod(lane[l], p); }
@@ -321,7 +326,7 @@ class Engine {
       for (int t = t0; t <= t1; ++t) {
         const int hi = m.param == JM_PULSES ? (int)lane[t].steps : (int)kModInfo[m.param].hi;
         acc[t][m.param] += u * (float)(hi - kModInfo[m.param].lo);
-        modded[t] |= (uint16_t)(1u << m.param);
+        modded[t] |= (uint32_t)(1u << m.param);
       }
     }
     for (int t = 0; t < kLanes; ++t) {
@@ -361,6 +366,7 @@ class Engine {
     ls.seeds[ls.bank & 3] = ls.seed;
     ls.bank = (uint8_t)b;
     ls.seed = ls.seeds[b];
+    pend_[l] = 0;                                // a waiting roll was for the old bank
   }
   // Store the current seed into another bank (to keep a find before exploring further).
   void CopySeedTo(int l, int b) { if (b >= 0 && b < 4) { if (b == lane[l].bank) return; lane[l].seeds[b] = lane[l].seed; } }
@@ -376,6 +382,7 @@ class Engine {
     if (t == TYPE_TRIG) { ls.shape = SHAPE_GATE; ls.width = 10; ls.level = 50; }
     else if (t == TYPE_GATE) { ls.shape = SHAPE_GATE; ls.width = 50; ls.level = 30; }
     else { ls.shape = SHAPE_SINE; ls.width = 50; ls.level = 50; }
+    ls.skew = 0; ls.att = 50; ls.dec = 50;      // CV shape settings back to "as drawn"
     st[l].resync = true;
   }
 
@@ -449,6 +456,7 @@ class Engine {
     beat = 0; frac = 0;
     last_beat_ = 0;
     if (x_ret) { x_drop = 0; x_ret = 0; }     // a restart is the bar's 1: the X lanes come back
+    for (int i = 0; i < kLanes; ++i) if (pend_[i]) { lane[i].seed = pend_seed_[i]; pend_[i] = 0; }   // and waiting seeds land
     ext_idx_ = 0; ext_synced_once_ = false;   // next clock pulse lands on position 0
     ApplyMods();
     for (int i = 0; i < kLanes; ++i) play_bank_[i] = eff[i].bank & 3;
@@ -507,15 +515,61 @@ class Engine {
         if (nf >> 32) beat = beat + 1 >= kSuperBeats ? 0 : beat + 1;
       }
     }
-    if (beat != last_beat_) {                // a new beat: the X lanes return on a bar's 1
+    ++ticks;
+    entropy_ = entropy_ * 1664525u + 1013904223u + (uint32_t)cv_in[ticks & 7];   // ADC noise in
+    if (beat != last_beat_) {                // a new beat
       last_beat_ = beat;
-      if (x_ret && (beat & 3) == 0) { x_drop = 0; x_ret = 0; }
+      if ((beat & 3) == 0) {                 // the bar's 1: X return, new seeds, bank switches
+        if (x_ret) { x_drop = 0; x_ret = 0; }
+        ApplyBar();
+      }
     }
-    if (!running && x_ret) { x_drop = 0; x_ret = 0; }
+    if (!running) {                          // stopped: no bar to wait for
+      if (x_ret) { x_drop = 0; x_ret = 0; }
+      if (BarWork()) { ApplyBar(); for (int i = 0; i < kLanes; ++i) BeginCycle(i); }
+    }
     if ((mod_div_++ & 7) == 0) ApplyMods();
     for (int i = 0; i < kLanes; ++i) UpdateLane(i);
   }
   uint32_t last_beat_ = 0;
+
+  // ---- seed rolls (v7.3) ---------------------------------------------------------------
+  // A roll picks a truly random new seed for a lane's pattern (its leader's, for a follower).
+  // It waits for the bar's 1, like bank switches and the X return, so it lands on the downbeat.
+  // Each lane keeps its last 8 seeds: UndoSeed steps back through them. Locked lanes never roll.
+  // The randomness comes from the CV inputs' ADC noise and the moment you press, so it is not
+  // a fixed sequence. Stopped: a roll lands at once.
+  uint32_t ticks = 0;
+  static constexpr int kSeedHistory = 8;
+  FLASHMEM bool RollSeed(int l) {
+    const int pl = LeaderOf(l);
+    if (lane[pl].lock) return false;
+    const uint16_t cur = TargetSeed(pl);
+    PushHistory(pl, cur);
+    uint16_t n;
+    do { n = (uint16_t)(Mix(entropy_ ^ (++rolls_ * 0x9E3779B9u) ^ ((uint32_t)pl << 24)) >> 8); } while (n == cur);
+    pend_seed_[pl] = n; pend_[pl] = n != lane[pl].seed;
+    return true;
+  }
+  FLASHMEM bool UndoSeed(int l) {
+    const int pl = LeaderOf(l);
+    if (lane[pl].lock || hist_n_[pl] == 0) return false;
+    const uint16_t back = hist_[pl][--hist_n_[pl]];
+    pend_seed_[pl] = back; pend_[pl] = back != lane[pl].seed;
+    return true;
+  }
+  // FREAKOUT: every lane with its own pattern rolls a new seed on the next bar (locked ones keep theirs).
+  FLASHMEM int Freakout() {
+    int n = 0;
+    for (int i = 0; i < kLanes; ++i) if (LeaderOf(i) == i && RollSeed(i)) ++n;
+    freakout_at = ticks;
+    return n;
+  }
+  uint32_t freakout_at = 0;                   // when the last FREAKOUT was pressed (for the screen)
+  bool SeedPending(int l) const { return pend_[LeaderOf(l)] != 0; }
+  uint16_t TargetSeed(int l) const { const int pl = LeaderOf(l); return pend_[pl] ? pend_seed_[pl] : lane[pl].seed; }
+  int SeedHistory(int l) const { return hist_n_[LeaderOf(l)]; }
+  void CancelSeed(int l) { pend_[l] = 0; }
 
   // Preset kits: whole-engine starting points.
   //   kit 0  DRUMS   4 trigger lanes (euclid presets) + 4 CV lanes (LFO / random)
@@ -601,6 +655,43 @@ class Engine {
 
  private:
   uint32_t mod_div_ = 0;
+  uint32_t entropy_ = 0x6A09E667u, rolls_ = 0;
+  uint16_t pend_seed_[kLanes] = {0};
+  uint8_t pend_[kLanes] = {0};
+  uint16_t hist_[kLanes][kSeedHistory] = {};
+  uint8_t hist_n_[kLanes] = {0};
+  FLASHMEM void PushHistory(int pl, uint16_t v) {
+    if (hist_n_[pl] == kSeedHistory) { for (int k = 1; k < kSeedHistory; ++k) hist_[pl][k - 1] = hist_[pl][k]; --hist_n_[pl]; }
+    hist_[pl][hist_n_[pl]++] = v;
+  }
+  // Something waits for the bar's 1: a rolled seed, or a bank switch (BK, global BANK, CV on BK).
+  bool BarWork() const {
+    for (int i = 0; i < kLanes; ++i) {
+      if (pend_[i]) return true;
+      if (LeaderOf(i) == i && !eff[i].lock && (eff[i].bank & 3) != play_bank_[i]) return true;
+    }
+    return false;
+  }
+  // The bar's 1: waiting seeds and bank switches land. A new seed or bank starts undrifted.
+  // A follower always switches with its leader. Locked lanes wait until they are unlocked.
+  void ApplyBar() {
+    bool any = false;
+    for (int i = 0; i < kLanes; ++i) {
+      if (!pend_[i] || lane[i].lock) continue;
+      lane[i].seed = pend_seed_[i]; pend_[i] = 0; any = true;
+      for (int k = 0; k < 32; ++k) pat_[i].gen[k] = 0;
+      pat_[i].last_adv = st[i].cycle;
+    }
+    if (any) ApplyMods();
+    for (int pl = 0; pl < kLanes; ++pl) {
+      if (LeaderOf(pl) != pl || eff[pl].lock || (eff[pl].bank & 3) == play_bank_[pl]) continue;
+      play_bank_[pl] = eff[pl].bank & 3; any = true;
+      for (int k = 0; k < kLanes; ++k) if (LeaderOf(k) == pl && k != pl) play_bank_[k] = play_bank_[pl];
+      for (int k = 0; k < 32; ++k) pat_[pl].gen[k] = 0;
+      pat_[pl].last_adv = st[pl].cycle;
+    }
+    if (any) ApplyMods();
+  }
   float cv_f_[kLanes] = {0};                    // smoothed CV
   uint8_t play_bank_[kLanes] = {0};           // the bank each lane is playing now
   int last_[kLanes][JM_COUNT] = {};            // hysteresis memory, see ApplyMods
@@ -624,6 +715,8 @@ class Engine {
       case JM_REPEAT:  return l.repeat;
       case JM_BIAS:    return l.bias;
       case JM_SKEW:    return l.skew;
+      case JM_ATTACK:  return l.att;
+      case JM_DECAY:   return l.dec;
       default:          return 0;
     }
   }
@@ -645,6 +738,8 @@ class Engine {
       case JM_REPEAT:  l.repeat = (uint8_t)v; break;
       case JM_BIAS:    l.bias = (uint8_t)v; break;
       case JM_SKEW:    l.skew = (int8_t)v; break;
+      case JM_ATTACK:  l.att = (uint8_t)v; break;
+      case JM_DECAY:   l.dec = (uint8_t)v; break;
       default: break;
     }
   }
@@ -712,18 +807,7 @@ class Engine {
     LaneState &s = st[i];
     PatCache &c = pat_[pl];
     const uint32_t idx = p.loop ? s.cycle % p.loop : s.cycle;
-    // SEED BANK: a new bank starts on the first step of a pass, so a switch always lands
-    // on the downbeat of the pattern. Whichever lane of a leader/follower group gets here
-    // first does it, so they switch together.
-    // A lane with no pattern (euclid OFF, not a melody) has no pass, so it switches on its next cycle.
-    const bool no_pattern = p.src == SRC_EUCLID && p.steps == 0 && !(eff[i].type == TYPE_CV && eff[i].shape == SHAPE_PITCH);
-    if (c.valid && !p.lock && (no_pattern || idx % c.len == 0) && (eff[pl].bank & 3) != play_bank_[pl]) {
-      play_bank_[pl] = eff[pl].bank & 3;
-      for (int k = 0; k < kLanes; ++k) if (LeaderOf(k) == pl && k != pl) play_bank_[k] = play_bank_[pl];
-      ApplyMods();
-      for (int k = 0; k < 32; ++k) c.gen[k] = 0;              // a new seed starts undrifted
-      c.last_adv = s.cycle;
-    }
+    // Seed and bank changes are applied on the bar's 1 by ApplyBar (in Tick), not here.
     BuildPattern(pl);
     const uint16_t sd = c.seed;                                // locked lanes keep their seed for notes too
     // DRIFT: at the start of each pass, re-roll some steps. Whichever lane gets here first
@@ -766,7 +850,7 @@ class Engine {
       if (cv < out_min) cv = out_min;
       if (cv > out_max) cv = out_max;
       s.pitch_target = cv;
-      if (!s.slide_in || ls.slew == 0) s.pitch_cur = (int64_t)cv << 8;   // jump; slides glide
+      if (!s.slide_in || ls.slew == 0) s.pitch_cur = (int64_t)cv * 256;   // jump; slides glide
     }
   }
 
@@ -810,8 +894,8 @@ class Engine {
       for (int d = 1; d <= 24; ++d) {                  // all degrees once; range only limits the search
         int32_t iv = (f(i, 64 + d) - root) % raw_per_volt;
         if (iv < 0) iv += raw_per_volt;
-        const int st = (int)((iv + semi / 2) / semi) % 12;
-        if (st == 0 || st == 7) m |= 1u << d;
+        const int semis = (int)((iv + semi / 2) / semi) % 12;
+        if (semis == 0 || semis == 7) m |= 1u << d;
       }
       anchor_key_[i] = key; anchor_mask_[i] = m;
     }
@@ -853,11 +937,11 @@ class Engine {
 
     if (ls.type == TYPE_CV && ls.shape == SHAPE_PITCH) {
       // glide toward the target; a plain jump when not sliding
-      if (s.pitch_cur != ((int64_t)s.pitch_target << 8)) {
-        const int64_t err = ((int64_t)s.pitch_target << 8) - s.pitch_cur;
+      if (s.pitch_cur != ((int64_t)s.pitch_target * 256)) {
+        const int64_t err = ((int64_t)s.pitch_target * 256) - s.pitch_cur;
         const int64_t a = 65536 / (1 + (int64_t)ls.slew * 25);
         s.pitch_cur += (err * a) >> 16;
-        if (err < 256 && err > -256) s.pitch_cur = (int64_t)s.pitch_target << 8;
+        if (err < 256 && err > -256) s.pitch_cur = (int64_t)s.pitch_target * 256;
       }
       o = on ? (s.pitch_cur >> 8) + (int64_t)ls.offset * fs / 100 : (int64_t)ls.offset * fs / 100;
     } else if (ls.type == TYPE_CV) {
@@ -891,11 +975,21 @@ class Engine {
   // Shape value in Q15. Unipolar shapes return 0..32767, bipolar -32767..32767.
  public:
   // One point of a CV shape, -32767..32767, at phase ph of the cycle. Also used by the scope.
-  // Skew bends the cycle before the shape is drawn (like SyncLFO's attack/decay): the first
-  // half of the shape is squeezed into the first (50 + skew/2) % of the cycle and the second
-  // half into the rest. -100 = the peak comes almost at once, +100 = almost at the end.
+  // Attack and decay (% of the cycle) set where the shape runs: its first half (the rise)
+  // takes the first `att` %, its second half (the fall) the next `dec` %, and for the rest of
+  // the cycle the shape holds where it ended (a rest). Over 100 % in total, both shrink to fit.
+  // Then skew bends the shape inside that window: the first half of the shape is squeezed into
+  // the first (50 + skew/2) % and the second half into the rest. 50 / 50 / 0 = as drawn.
   static int32_t EvalShape(const LaneSettings &ls, const LaneState &s, uint32_t ph) {
     float p = (float)ph * (1.0f / 4294967296.0f);
+    if (ls.att != 50 || ls.dec != 50) {
+      float a = (float)(ls.att ? ls.att : 1) * 0.01f, d = (float)(ls.dec ? ls.dec : 1) * 0.01f;
+      const float t = a + d;
+      if (t > 1.0f) { a /= t; d /= t; }
+      if (p < a) p = 0.5f * p / a;
+      else if (p < a + d) p = 0.5f + 0.5f * (p - a) / d;
+      else p = 0.99999f;                                  // rest: the very end of the shape
+    }
     if (ls.skew) {
       const float a = 0.5f + (float)ls.skew * 0.0049f;            // 0.01 .. 0.99
       p = p < a ? 0.5f * p / a : 0.5f + 0.5f * (p - a) / (1.0f - a);
