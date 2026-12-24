@@ -40,13 +40,27 @@ enum Shape : uint8_t {
   SHAPE_TRIANGLE, SHAPE_TRAPEZOID, SHAPE_SINE, SHAPE_HUMP,
   SHAPE_EXP_ENV, SHAPE_LOG_ENV, SHAPE_RANDOM, SHAPE_SMOOTH_RANDOM,
   SHAPE_PITCH,                  // CV lanes only: a seeded melody quantized to the lane's scale
+  // v7.0, added after PITCH so saved shape numbers keep their meaning (the screen lists them
+  // in kShapeOrder instead):
+  SHAPE_RAMP_UP, SHAPE_RAMP_DOWN,   // -1 to +1 and +1 to -1 over the cycle
+  SHAPE_SQUARE,                     // +1 for WD % of the cycle, then -1
   SHAPE_COUNT
 };
 
 static const char *const kShapeNames[SHAPE_COUNT] = {
   "GATE", "RATCH2", "RATCH4", "TRI", "TRAPEZ", "SINE", "HUMP",
-  "EXPENV", "LOGENV", "RANDOM", "SMOOTH", "PITCH"
+  "EXPENV", "LOGENV", "RANDOM", "SMOOTH", "PITCH", "RAMPUP", "RAMPDN", "SQUARE"
 };
+// The order SH steps through on screen: gates, then the LFO shapes, envelopes, random, pitch.
+static const uint8_t kShapeOrder[SHAPE_COUNT] = {
+  SHAPE_GATE, SHAPE_RATCHET2, SHAPE_RATCHET4, SHAPE_SQUARE, SHAPE_TRIANGLE, SHAPE_RAMP_UP,
+  SHAPE_RAMP_DOWN, SHAPE_TRAPEZOID, SHAPE_SINE, SHAPE_HUMP, SHAPE_EXP_ENV, SHAPE_LOG_ENV,
+  SHAPE_RANDOM, SHAPE_SMOOTH_RANDOM, SHAPE_PITCH
+};
+static inline int ShapeOrderIndex(int shape) {
+  for (int i = 0; i < SHAPE_COUNT; ++i) if (kShapeOrder[i] == shape) return i;
+  return 0;
+}
 
 // What a lane is for. The type decides which settings the UI shows and how the
 // output is built.
@@ -77,7 +91,7 @@ inline int32_t ChromaticPitch(int, int note) { return (int32_t)(note - 64) * 128
 enum ModParam : uint8_t {
   JM_DENSITY, JM_RANGE, JM_PROB, JM_LEVEL, JM_OFFSET, JM_WIDTH,
   JM_SLEW, JM_ACCENT, JM_TIE, JM_PULSES, JM_SEED, JM_BANK,
-  JM_OCTJ, JM_REPEAT, JM_BIAS, JM_COUNT
+  JM_OCTJ, JM_REPEAT, JM_BIAS, JM_SKEW, JM_COUNT
 };
 struct ModInfo { const char *name; int16_t lo, hi; };
 static const ModInfo kModInfo[JM_COUNT] = {
@@ -86,7 +100,8 @@ static const ModInfo kModInfo[JM_COUNT] = {
   {"PL", 0, 32},      // pulses: the top is the lane's step count
   {"SD", 0, 255},     // seed: moves by up to +-255 and wraps, so CV picks a different pattern
   {"BK", 0, 3},       // seed bank A-D: a CV or gate picks the bank (switches on the next pass)
-  {"OJ", 0, 100}, {"RP", 0, 100}, {"BI", 0, 100}
+  {"OJ", 0, 100}, {"RP", 0, 100}, {"BI", 0, 100},
+  {"SK", -100, 100}   // skew of a CV shape
 };
 // target: 0 = off, 1..8 = that lane, 9 = all lanes
 static constexpr int kModTargetAll = kLanes + 1;
@@ -221,6 +236,9 @@ struct LaneSettings {            // saved
   uint8_t octj = 0;              // 0..100 %: chance a note jumps an octave up or down (TB-3PO style)
   uint8_t repeat = 0;            // 0..100 %: chance a note repeats the note before it
   uint8_t bias = 0;              // 0..100 %: chance a note is pulled to the root or the fifth
+  // --- v7: performance mute group
+  uint8_t xdrop = 0;             // 1 = this lane drops out when X is pressed
+  int8_t  skew = 0;              // CV shapes: -100..100, bends the cycle (0 = as drawn)
 };
 
 struct LaneState {               // runtime only
@@ -260,6 +278,18 @@ class Engine {
   int32_t out_min = -15360, out_max = 15360;
 
   uint32_t beat = 0, frac = 0;
+
+  // X drop: a mute group for builds. X takes every lane with xdrop out at once; a second X
+  // brings them back on the next bar's 1 (every 4 beats, counted from step 1). Lanes keep
+  // counting while out, so they come back in time. Not saved: the app starts with all in.
+  uint8_t x_drop = 0;            // 1 = the X lanes are out
+  uint8_t x_ret = 0;             // 1 = they come back on the next bar's 1
+  void XPress() {
+    if (!x_drop) { x_drop = 1; x_ret = 0; }
+    else if (!running) { x_drop = 0; x_ret = 0; }       // stopped: no bar to wait for
+    else x_ret ^= 1;                                     // a second press while waiting cancels it
+  }
+  bool XOut(int l) const { return x_drop && lane[l].xdrop; }
 
   PitchFn pitch_fn = ChromaticPitch;
 
@@ -366,6 +396,7 @@ class Engine {
     LoadKit(0);
     SetBpm10(1200);
     running = true;
+    x_drop = 0; x_ret = 0;
     ext_sync = false;
     ext_ppqn = 1;
     ResetPosition();
@@ -416,6 +447,8 @@ class Engine {
   void ResetPosition(bool clear_drift = true) {
     for (int i = 0; i < kLanes; ++i) anchor_key_[i] = 0;
     beat = 0; frac = 0;
+    last_beat_ = 0;
+    if (x_ret) { x_drop = 0; x_ret = 0; }     // a restart is the bar's 1: the X lanes come back
     ext_idx_ = 0; ext_synced_once_ = false;   // next clock pulse lands on position 0
     ApplyMods();
     for (int i = 0; i < kLanes; ++i) play_bank_[i] = eff[i].bank & 3;
@@ -474,9 +507,15 @@ class Engine {
         if (nf >> 32) beat = beat + 1 >= kSuperBeats ? 0 : beat + 1;
       }
     }
+    if (beat != last_beat_) {                // a new beat: the X lanes return on a bar's 1
+      last_beat_ = beat;
+      if (x_ret && (beat & 3) == 0) { x_drop = 0; x_ret = 0; }
+    }
+    if (!running && x_ret) { x_drop = 0; x_ret = 0; }
     if ((mod_div_++ & 7) == 0) ApplyMods();
     for (int i = 0; i < kLanes; ++i) UpdateLane(i);
   }
+  uint32_t last_beat_ = 0;
 
   // Preset kits: whole-engine starting points.
   //   kit 0  DRUMS   4 trigger lanes (euclid presets) + 4 CV lanes (LFO / random)
@@ -502,9 +541,10 @@ class Engine {
     };
     for (int i = 0; i < kLanes; ++i) {
       LaneSettings &ls = lane[i];
-      const LaneSettings keep = ls;            // a kit keeps the lane's seeds and bank
+      const LaneSettings keep = ls;            // a kit keeps the lane's seeds, bank and X drop
       ls = LaneSettings();
       ls.seed = keep.seed; ls.bank = keep.bank;
+      ls.xdrop = keep.xdrop;                   // and its X drop choice (a performance setup)
       for (int b = 0; b < 4; ++b) ls.seeds[b] = keep.seeds[b];
       ls.scale = default_scale;
       ls.type = kit[i].type;
@@ -583,6 +623,7 @@ class Engine {
       case JM_OCTJ:    return l.octj;
       case JM_REPEAT:  return l.repeat;
       case JM_BIAS:    return l.bias;
+      case JM_SKEW:    return l.skew;
       default:          return 0;
     }
   }
@@ -603,6 +644,7 @@ class Engine {
       case JM_OCTJ:    l.octj = (uint8_t)v; break;
       case JM_REPEAT:  l.repeat = (uint8_t)v; break;
       case JM_BIAS:    l.bias = (uint8_t)v; break;
+      case JM_SKEW:    l.skew = (int8_t)v; break;
       default: break;
     }
   }
@@ -805,7 +847,7 @@ class Engine {
     s.last_phase = ph;
     s.phase = ph;
 
-    const bool on = running && !ls.mute;
+    const bool on = running && !ls.mute && !(x_drop && ls.xdrop);
     const int64_t fs = (int64_t)raw_per_volt * 10;
     int64_t o = 0;
 
@@ -847,8 +889,17 @@ class Engine {
   }
 
   // Shape value in Q15. Unipolar shapes return 0..32767, bipolar -32767..32767.
+ public:
+  // One point of a CV shape, -32767..32767, at phase ph of the cycle. Also used by the scope.
+  // Skew bends the cycle before the shape is drawn (like SyncLFO's attack/decay): the first
+  // half of the shape is squeezed into the first (50 + skew/2) % of the cycle and the second
+  // half into the rest. -100 = the peak comes almost at once, +100 = almost at the end.
   static int32_t EvalShape(const LaneSettings &ls, const LaneState &s, uint32_t ph) {
-    const float p = (float)ph * (1.0f / 4294967296.0f);
+    float p = (float)ph * (1.0f / 4294967296.0f);
+    if (ls.skew) {
+      const float a = 0.5f + (float)ls.skew * 0.0049f;            // 0.01 .. 0.99
+      p = p < a ? 0.5f * p / a : 0.5f + 0.5f * (p - a) / (1.0f - a);
+    }
     float w = ls.width / 100.0f;
     if (w < 0.01f) w = 0.01f;
     if (w > 1.0f) w = 1.0f;
@@ -871,6 +922,9 @@ class Engine {
         if (v < 0.0f) v = 0.0f;
       } break;
       case SHAPE_SINE:     v = sinf(6.2831853f * p); break;
+      case SHAPE_RAMP_UP:   v = 2.0f * p - 1.0f; break;
+      case SHAPE_RAMP_DOWN: v = 1.0f - 2.0f * p; break;
+      case SHAPE_SQUARE:    v = p < w ? 1.0f : -1.0f; break;
       case SHAPE_HUMP: {
         float pk = w < 0.02f ? 0.02f : (w > 0.98f ? 0.98f : w);
         float q = p < pk ? 0.5f * p / pk : 0.5f + 0.5f * (p - pk) / (1.0f - pk);
