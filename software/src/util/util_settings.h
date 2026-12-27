@@ -214,8 +214,16 @@ protected:
 public: \
   static constexpr ValueAttributesArray value_attributes_array
 
+// These tables are only read by menus and save/load, so keep them in flash. Left alone,
+// Teensy 4 copies them into RAM1. externally_visible stops LTO dropping the section.
+#if defined(__IMXRT1062__) && defined(__arm__)
+#define SETTINGS_ARRAY_SECTION __attribute__((section(".progmem.settings"), externally_visible))
+#else
+#define SETTINGS_ARRAY_SECTION
+#endif
+
 #define SETTINGS_ARRAY_DEFINE(clazz) \
-  constexpr clazz::ValueAttributesArray clazz::value_attributes_array
+  SETTINGS_ARRAY_SECTION constexpr clazz::ValueAttributesArray clazz::value_attributes_array
 
 } // namespace settings
 
