@@ -46,20 +46,44 @@ inline void Clamp(Params &p) {
   p.repeat_div = ClampI(p.repeat_div, 0, kRepeatDivs - 1);
 }
 
-// Morph: one amount, 0..100, that takes the settings from where you left them towards a
-// bigger sound. DARK closes a low-pass; RISER opens a high-pass. Both add echo. It only ever
+// Morph: one position, -100..+100, that takes the settings from where you left them towards a
+// bigger sound. Below 0 is DARK (closes a low-pass), above 0 is LIFT (opens a high-pass).
+// Both add resonance, echo send and feedback, by the amounts in the flavour. It only ever
 // adds: a setting already past the target stays where it is. 0 returns the settings unchanged.
-inline Params Morph(const Params &base, int amount, bool riser) {
+struct Flavour {
+  int reso = 35, send = 60, feedback = 70;
+  int echo_div = -1;                        // -1 keeps the FX page's echo time
+};
+
+inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) {
   Params p = base;
-  const int m = ClampI(amount, 0, 100);
+  const bool lift = pos > 0;
+  const int m = ClampI(lift ? pos : -pos, 0, 100);
+  if (m == 0) return p;
   auto toward = [m](int from, int to) { return from + ((to - from) * m + (to >= from ? 50 : -50)) / 100; };
-  const int filter_to = riser ? (base.filter > 70 ? base.filter : 70)
-                              : (base.filter < -70 ? base.filter : -70);
+  const int filter_to = lift ? (base.filter > 70 ? base.filter : 70)
+                             : (base.filter < -70 ? base.filter : -70);
   p.filter = toward(base.filter, filter_to);
-  p.reso = toward(base.reso, base.reso > 35 ? base.reso : 35);
-  p.send = toward(base.send, base.send > 60 ? base.send : 60);
-  p.feedback = toward(base.feedback, base.feedback > 70 ? base.feedback : 70);
+  p.reso = toward(base.reso, base.reso > fl.reso ? base.reso : fl.reso);
+  p.send = toward(base.send, base.send > fl.send ? base.send : fl.send);
+  p.feedback = toward(base.feedback, base.feedback > fl.feedback ? base.feedback : fl.feedback);
+  if (fl.echo_div >= 0) p.echo_div = fl.echo_div;
   return p;
+}
+
+// A random flavour from a seed, kept inside limits that stay musical and can't run away.
+inline Flavour RandomFlavour(uint32_t seed) {
+  uint32_t x = seed * 2654435761u + 1u;
+  auto pick = [&x](int lo, int hi) {
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return lo + (int)((x >> 8) % (uint32_t)(hi - lo + 1));
+  };
+  Flavour f;
+  f.reso = pick(10, 60);
+  f.send = pick(30, 80);
+  f.feedback = pick(40, 80);
+  f.echo_div = pick(0, kEchoDivs - 1);
+  return f;
 }
 
 // Cutoff in Hz for a filter setting. Exponential, so each step sounds even.

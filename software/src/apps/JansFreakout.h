@@ -275,7 +275,7 @@ public:
       return;
     }
 #ifdef JF_FX
-    if (page == PAGE_PLAY && play_set == PS_MORPH) return;
+    if (page == PAGE_PLAY && play_set == PS_MORPH) { fx_.MorphRandom(micros()); return; }
 #endif
     if (page == PAGE_PLAY) { play_adj = !play_adj; return; }   // v8.0: select the lane / group to adjust, or back
     if (page == PAGE_CV) { CursorToggle(); return; }
@@ -320,6 +320,7 @@ public:
   FLASHMEM void OnPressL() {
 #ifdef JF_FX
     if (page == PAGE_FX) { fx_.PressLeft(); return; }
+    if (page == PAGE_PLAY && play_set == PS_MORPH) { fx_.MorphLock(); return; }
 #endif
     if (page == PAGE_PLAY) PlayRandom();
   }
@@ -379,7 +380,7 @@ public:
   // Hold right: on PLAY (right knob on one lane) cycle its group; on the PATTERN page's Seed row type a seed.
   FLASHMEM void OnHoldR() {
 #ifdef JF_FX
-    if (page == PAGE_PLAY && play_set == PS_MORPH) return;
+    if (page == PAGE_PLAY && play_set == PS_MORPH) { fx_.MorphPlain(); return; }
 #endif
     if (page == PAGE_PLAY) {                              // v7.9: put the lane in G1, G2 or neither
       if (!PlayMulti()) {
@@ -1275,21 +1276,26 @@ private:
   }
 
 #ifdef JF_FX
-  // PLAY with Morph picked: one wide bar, and the value (or CLEAN) with the style.
+  // PLAY with Morph FX picked. Both sides use the whole bar: DARK is a black bar with a white
+  // edge that shrinks away as the number climbs to 100 %; LIFT fills it solid from 0 %.
   FLASHMEM void DrawMorph() const {
+    const int m = fx_.morph();
     if (engine.freakout_at && engine.ticks - engine.freakout_at < 13333) {   // hold Y still works here
       gfxPrint(37, 37, "FREAKOUT!"); gfxInvert(30, 33, 68, 15);
     } else {
-      gfxFrame(2, 37, 124, 11);
-      const int w = fx_.morph() * 120 / 100;
-      if (w) gfxRect(4, 39, w, 7);
+      gfxFrame(1, 33, 126, 15);
+      const int w = abs(m) * 122 / 100;
+      if (m < 0 && w > 1) gfxFrame(3, 36, w, 9);
+      if (m > 0 && w) gfxRect(3, 36, w, 9);
     }
-    gfxPrint(1, 55, PlayName(play_set));
-    gfxInvert(0, 54, 31, 9);                              // the right knob is live
+    gfxPrint(2, 55, "Morph FX");
+    if (fx_.locked()) gfxInvert(0, 54, 51, 9); else gfxFrame(0, 53, 52, 11);   // inverted = locked
+    if (fx_.random_on()) gfxPrint(58, 55, "*");
     ValText v;
-    if (fx_.morph()) { v.Add(fx_.morph()); v.Add("% "); } else v.Add("CLEAN ");
-    v.Add(fx_.MorphStyle());
-    gfxPrint(124 - v.n * 6, 55, v.b);
+    if (m < 0) { v.Add("DARK "); v.Add(100 + m); v.Add("%"); }
+    else if (m > 0) { v.Add("LIFT "); v.Add(m); v.Add("%"); }
+    else v.Add("CLEAN");
+    gfxPrint(126 - v.n * 6, 55, v.b);
   }
 #endif
 

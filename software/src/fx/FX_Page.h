@@ -14,7 +14,7 @@ class Page {
 public:
   enum Item : int8_t {
     ITEM_FILTER, ITEM_RESO, ITEM_ECHO, ITEM_FEEDBACK, ITEM_SEND, ITEM_ECHOLVL,
-    ITEM_REPEAT, ITEM_REVERSE, ITEM_LEVEL, ITEM_INPUT, ITEM_MORPH, ITEM_COUNT
+    ITEM_REPEAT, ITEM_REVERSE, ITEM_LEVEL, ITEM_INPUT, ITEM_COUNT
   };
   static constexpr int kRows = 4;
 
@@ -42,24 +42,31 @@ public:
     OC::AudioIO::SelectFx(true);
   }
 
-  // ---- morph (played from Jan's PLAY page) ----
+  // ---- Morph FX (played from Jan's PLAY page) ----
+  // One position: -100 full DARK, 0 clean, +100 full LIFT.
   static constexpr int kMorphStep = 5;      // % per click, like the macros
   FLASHMEM void MorphTurn(int dir) {
+    if (locked_) return;
     Enter();
-    morph_ = ClampI(morph_ + dir * kMorphStep, 0, 100);
+    morph_ = ClampI(morph_ + dir * kMorphStep, -100, 100);
     morph_back_ = 0;
     params_.bypass = false;
     Apply();
   }
-  // Y: snap to clean; again: jump back to where it was. Echoes already sounding ring out.
+  // Y: snap to clean; again: jump back to where it was. Works when locked too.
+  // Echoes already sounding ring out.
   FLASHMEM void MorphDrop() {
     if (morph_) { morph_back_ = morph_; morph_ = 0; }
     else if (morph_back_) { Enter(); morph_ = morph_back_; morph_back_ = 0; }
     params_.bypass = false;
     Apply();
   }
+  FLASHMEM void MorphLock() { locked_ = !locked_; }          // stops the knob only
+  FLASHMEM void MorphRandom(uint32_t seed) { flavour_ = RandomFlavour(seed); random_ = true; Apply(); }
+  FLASHMEM void MorphPlain() { flavour_ = Flavour(); random_ = false; Apply(); }
   int morph() const { return morph_; }
-  FLASHMEM const char *MorphStyle() const { return riser_ ? "RISER" : "DARK"; }
+  bool locked() const { return locked_; }
+  bool random_on() const { return random_; }
 
   // ---- called every app tick ----
   void Tick(bool throwing, bool repeating, float beat_s) {
@@ -105,7 +112,6 @@ public:
       case ITEM_REVERSE:  params_.reverse = dir > 0; break;
       case ITEM_LEVEL:    params_.level += dir; break;
       case ITEM_INPUT:    params_.mono = dir > 0; break;
-      case ITEM_MORPH:    riser_ = dir > 0; break;
       default: break;
     }
     Clamp(params_);
@@ -126,7 +132,6 @@ public:
       case ITEM_REVERSE:  params_.reverse = d.reverse; break;
       case ITEM_LEVEL:    params_.level = d.level; break;
       case ITEM_INPUT:    params_.mono = d.mono; break;
-      case ITEM_MORPH:    riser_ = false; break;
       default: break;
     }
     Apply();
@@ -151,7 +156,7 @@ public:
   FLASHMEM void Draw() const {
     static const char *const kNames[ITEM_COUNT] = {
       "Filter", "Reso", "Echo time", "Feedback", "Send", "Echo vol",
-      "Repeat", "Reverse", "Level", "Input", "Morph to" };
+      "Repeat", "Reverse", "Level", "Input" };
     static const char *const kEchoNames[kEchoDivs] = { "1/16", "1/8", "1/8.", "1/4" };
     static const char *const kRepeatNames[kRepeatDivs] = { "1/16", "1/8", "1/4" };
     for (int row = 0; row < kRows; ++row) {
@@ -174,7 +179,6 @@ public:
         case ITEM_REVERSE:  graphics.print(params_.reverse ? "ON" : "OFF"); break;
         case ITEM_LEVEL:    graphics.printf("%d%%", params_.level); break;
         case ITEM_INPUT:    graphics.print(params_.mono ? "MONO L" : "STEREO"); break;
-        case ITEM_MORPH:    graphics.print(MorphStyle()); break;
       }
       if (i == cursor_) {                   // framed = browsing, inverted = right knob adjusts
         if (selected_) graphics.invertRect(1, y - 1, 126, 9);
@@ -190,7 +194,7 @@ public:
 
 private:
   void Apply() const {
-    if (AudioFx *f = OC::AudioIO::Fx()) f->SetParams(Morph(params_, morph_, riser_));
+    if (AudioFx *f = OC::AudioIO::Fx()) f->SetParams(Morph(params_, morph_, flavour_));
   }
   // -48 dB..0 dB across the bar, so quiet signals still show
   static int BarWidth(float peak, int full) {
@@ -206,7 +210,8 @@ private:
   uint32_t meter_ms_ = 0, clip_ms_ = 0;
   bool clip_show_ = false, used_ = false;
   int morph_ = 0, morph_back_ = 0;
-  bool riser_ = false, selected_ = false;
+  bool locked_ = false, random_ = false, selected_ = false;
+  Flavour flavour_;
   volatile bool throwing_ = false, repeating_ = false;
 };
 

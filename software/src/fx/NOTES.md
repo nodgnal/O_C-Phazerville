@@ -22,20 +22,23 @@ external clock on trigger 1).
 On every page, once FX has been opened: gate on trigger 3 = throw, gate on trigger 4 = repeat.
 
 Settings: Filter, Reso, Echo time (1/16, 1/8, dotted 1/8, 1/4), Feedback, Send (0 = throws only),
-Echo vol, Repeat (1/16, 1/8, 1/4), Reverse, Level, Input, Morph to (DARK or RISER).
+Echo vol, Repeat (1/16, 1/8, 1/4), Reverse, Level, Input.
 
-## Morph, on Jan's PLAY page
-Morph is the last setting on the left knob (one click anticlockwise from Seed).
+## Morph FX, on Jan's PLAY page
+Morph FX is the last setting on the left knob (one click anticlockwise from Seed).
 
 | Control | Does |
 |---|---|
-| Right turn | Morph up or down, 5 % a click. No lane to pick |
-| Y press | Snap to clean; press again to jump back. Sounding echoes ring out |
+| Right turn | Fader, 5 % a click: DARK 0 % (darkest) up to 100 %, CLEAN, then LIFT up to 100 % |
+| Left press | Lock / unlock the fader (name inverted = locked) |
+| Right press | Random: new echo time, resonance, send and feedback for Morph. A * shows |
+| Right hold | Back to the standard Morph sound |
+| Y press | Snap to clean; press again to jump back (works when locked) |
 | Y hold | FREAKOUT, as before |
 
-DARK closes a low-pass, RISER opens a high-pass; both add resonance, echo send and feedback,
-starting from the FX page settings. 0 % is exactly those settings. Turning Morph puts FX in the
-audio path, the same as opening the FX page. Not saved.
+DARK closes a low-pass, LIFT opens a high-pass; both add resonance, echo send and feedback,
+starting from the FX page settings. CLEAN is exactly those settings, random or not. Turning
+the fader puts FX in the audio path, the same as opening the FX page. Not saved.
 
 ## When FX is in the audio path
 Not until the page is first opened after power on. Then it stays, on every Jan's page, until
@@ -67,6 +70,7 @@ Computer tests pass (test/fx). Compiled with gcc 13 outside PlatformIO. NOT run 
 9. External clock on trigger 1: echo follows it.
 10. Gates on triggers 3 and 4 work from the PLAY page.
 11. Screen says NO MEM? Note it and stop.
-12. PLAY, one click anticlockwise: Morph. Turn up: darker, more echo, no clicks. Y: clean, Y: back.
-13. FX page, Morph to = RISER: the same move now thins the lows.
+12. PLAY, one click anticlockwise: Morph FX. Left of centre darkens, right thins the lows; no clicks.
+    Left press locks (knob does nothing), right press randomises, Y: clean, Y: back.
+13. Sweep fast through CLEAN after a random press: no bang as the echo time changes.
 14. Open the app menu, go to Quadrants: its audio still works. Return to Jan's: FX is back.
