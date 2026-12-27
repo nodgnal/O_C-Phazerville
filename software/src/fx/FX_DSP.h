@@ -67,6 +67,17 @@ inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) 
   p.reso = toward(base.reso, base.reso > fl.reso ? base.reso : fl.reso);
   p.send = toward(base.send, base.send > fl.send ? base.send : fl.send);
   p.feedback = toward(base.feedback, base.feedback > fl.feedback ? base.feedback : fl.feedback);
+  // Bite: extra that only really arrives near either end (cubed), so the middle stays smooth.
+  const float bite = (float)m * m * m * 1e-6f;
+  auto more = [bite](int now, int extra, int cap) {
+    const int n = now + (int)(extra * bite + 0.5f);
+    return n > cap ? (now > cap ? now : cap) : n;
+  };
+  if (lift ? base.filter < 70 : base.filter > -70)
+    p.filter = lift ? more(p.filter, 15, 85) : -more(-p.filter, 15, 85);
+  if (base.reso < fl.reso) p.reso = more(p.reso, 35, 80);
+  if (base.send < fl.send) p.send = more(p.send, 10, 90);
+  if (base.feedback < fl.feedback) p.feedback = more(p.feedback, 10, 88);
   if (fl.echo_div >= 0) p.echo_div = fl.echo_div;
   return p;
 }

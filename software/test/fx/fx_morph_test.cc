@@ -9,8 +9,8 @@ int main() {
   const fx::Params z = fx::Morph(d, 0);
   Check(z.filter == d.filter && z.reso == d.reso && z.send == d.send && z.feedback == d.feedback, "0 % changes nothing");
   const fx::Params a = fx::Morph(d, -100), b = fx::Morph(d, 100);
-  Check(a.filter == -70 && a.send == 60 && a.feedback == 70 && a.reso == 35, "DARK at 100 %");
-  Check(b.filter == 70 && b.send == 60 && b.feedback == 70, "LIFT at 100 %");
+  Check(a.filter == -85 && a.send == 70 && a.feedback == 80 && a.reso == 70, "DARK at 100 %");
+  Check(b.filter == 85 && b.send == 70 && b.feedback == 80 && b.reso == 70, "LIFT at 100 %");
   fx::Params hot; hot.filter = -90; hot.feedback = 95; hot.send = 80; hot.reso = 90;
   const fx::Params h = fx::Morph(hot, -100);
   Check(h.filter == -90 && h.feedback == 95 && h.send == 80 && h.reso == 90, "never turns a setting back down");
@@ -53,6 +53,24 @@ int main() {
   const fx::Flavour rf = fx::RandomFlavour(99);
   const fx::Params c = fx::Morph(d, 0, rf);
   Check(c.filter == d.filter && c.send == d.send && c.echo_div == d.echo_div, "random leaves clean alone");
+  // worst case: a loud tone sitting on each end's resonance, with the hottest random flavour
+  fx::Flavour max; max.reso = 60; max.send = 80; max.feedback = 80;
+  for (int lift = 0; lift < 2; ++lift) {
+    const fx::Params p = fx::Morph(d, lift ? 100 : -100, max);
+    const float hz = fx::CutoffHz((float)p.filter);
+    fx::Core core; core.Init(sr);
+    core.SetBuffers(echo.data(), (int)echo.size(), rep.data(), (int)rep.size() / 2);
+    core.Reset();
+    fx::Live live; live.throwing = live.repeating = false; live.beat_s = 0.5f;
+    float l[128], r[128], peak = 0.f, tail = 0.f; long n = 0;
+    for (int blk = 0; blk < 9000; ++blk) {
+      for (int i = 0; i < 128; ++i, ++n) l[i] = r[i] = blk < 1000 ? 0.9f * sinf(6.2831853f * hz * n / sr) : 0.f;
+      core.Process(l, r, 128, p, live);
+      for (int i = 0; i < 128; ++i) { const float a = fabsf(l[i]); if (a > peak) peak = a; if (blk > 8900 && a > tail) tail = a; }
+    }
+    printf("     %s end, %.0f Hz: peak %.3f, tail after 22 s %.5f\n", lift ? "LIFT" : "DARK", hz, peak, tail);
+    Check(peak <= 1.f && tail < 0.01f, "loud on the resonance: stays in range and dies away");
+  }
   puts(bad ? "FAILED" : "ALL PASSED");
   return bad;
 }
