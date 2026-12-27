@@ -80,6 +80,10 @@
 
 #include "HSApplication.h"
 #include "JF_Engine.h"
+#if defined(ARDUINO_TEENSY41) && defined(ENABLE_APP_FREAKOUT_FX)
+#define JF_FX 1                 // the Freakout FX audio page
+#include "../fx/FX_Page.h"
+#endif
 
 // App version, shown on the GLOBAL page. Bump it with every change you flash.
 // (Separate from kVersion below, which is the save-data format.)
@@ -112,7 +116,11 @@ public:
   };
   enum GlobalParam : int8_t { G_BPM, G_SYNC, G_PPQN, G_KIT, G_LOAD, G_RESET, G_BANK, G_COUNT };
 
-  enum Page : int8_t { PAGE_LANE, PAGE_PLAY, PAGE_CV, PAGE_GLOBAL, PAGE_COUNT };
+  enum Page : int8_t { PAGE_LANE, PAGE_PLAY, PAGE_CV, PAGE_GLOBAL,
+#ifdef JF_FX
+    PAGE_FX,
+#endif
+    PAGE_COUNT };
   enum LanePage : int8_t { LP_SOUND, LP_PATTERN, LP_MOD, LP_SCOPE, LP_COUNT };   // SCOPE: CV lanes only
   enum ModField : int8_t { MF_PARAM, MF_ATTEN, MF_OFFSET, MF_COUNT };
   enum CvParam : int8_t { C_TARGET, C_PARAM, C_ATTEN, C_OFFSET, C_COUNT };
@@ -150,11 +158,20 @@ public:
     // PATTERN, SCOPE, MOD, CV, GLOBAL); the filled one is this page. SCOPE has a square only on a
     // CV lane, and its page uses the whole screen (no header).
     if (page == PAGE_LANE && ShownPage() == LP_SCOPE) { DrawScopePage(); return; }
+#ifdef JF_FX
+    gfxHeader(page == PAGE_FX ? fx_.Title() : "Jan's FO");
+#else
     gfxHeader("Jan's FO");
+#endif
     for (int st = 0, k = 0; st < ST_COUNT; ++st) {
       if (st == ST_SCOPE && !HasScope(lane_sel)) continue;
+#ifdef JF_FX
+      const int x = kPageDotX + k * 4;                    // one more page: 3 px squares, x 52..82 (BPM at 88)
+      if (st == Stop()) gfxRect(x, 3, 3, 4); else gfxFrame(x, 3, 3, 4);
+#else
       const int x = kPageDotX + k * 5;                    // 4 px squares, 1 px apart: x 52..85 (BPM at 88)
       if (st == Stop()) gfxRect(x, 3, 4, 4); else gfxFrame(x, 3, 4, 4);
+#endif
       ++k;
     }
     if (engine.ext_sync) {
@@ -170,6 +187,9 @@ public:
     if (engine.running) gfxPrint(122, 1, ">");
     else { gfxRect(122, 2, 2, 6); gfxRect(125, 2, 2, 6); }
 
+#ifdef JF_FX
+    if (page == PAGE_FX) { fx_.Draw(); return; }
+#endif
     if (page == PAGE_CV) { DrawCvStrip(); DrawCvParams(); return; }
     DrawLaneStrip();
     if (page == PAGE_PLAY) { DrawPlay(); return; }
@@ -178,6 +198,9 @@ public:
 
   // ---- UI --------------------------------------------------------------
   FLASHMEM void OnEncoderL(int dir) {
+#ifdef JF_FX
+    if (page == PAGE_FX) { fx_.TurnLeft(dir); return; }
+#endif
     if (SeedEntry()) {                                    // typing a seed: pick the digit
       seed_digit = (int8_t)constrain(seed_digit + (dir > 0 ? 1 : -1), 0, 4);
       ResetCursor();
@@ -208,6 +231,9 @@ public:
   }
 
   FLASHMEM void OnEncoderR(int dir) {
+#ifdef JF_FX
+    if (page == PAGE_FX) { fx_.TurnRight(dir); return; }
+#endif
     if (SeedEntry()) { SeedDigit(dir > 0 ? 1 : -1); return; }   // typing a seed: change the digit
     if (page == PAGE_PLAY) {                              // v8.0: adjusting = change it; else pick the lane
       if (play_adj) PlayTurn(dir);
@@ -237,6 +263,9 @@ public:
   }
 
   FLASHMEM void OnPressR() {
+#ifdef JF_FX
+    if (page == PAGE_FX) { fx_.PressRight(); return; }
+#endif
     if (SeedEntry()) {                                    // typing a seed: set it (lands on the bar's 1)
       engine.SetSeed(lane_sel, seed_num);
       seed_digit = -1; isEditing = false;
@@ -283,12 +312,22 @@ public:
   // Left press: on PLAY it randomises the setting on the selection (v8.0). Elsewhere it does
   // nothing (A and B step the pages). Hold: mute or unmute the lane.
   FLASHMEM void OnPressL() {
+#ifdef JF_FX
+    if (page == PAGE_FX) { fx_.PressLeft(); return; }
+#endif
     if (page == PAGE_PLAY) PlayRandom();
   }
   // ---- pages (v8.0): one list, B = next, A = previous, wrapping at both ends ---------------------
   // PLAY, SOUND, PATTERN, SCOPE (CV lanes only), MOD, CV, GLOBAL (the user's order).
-  enum PageStop : int8_t { ST_PLAY, ST_SOUND, ST_PATTERN, ST_SCOPE, ST_MOD, ST_CV, ST_GLOBAL, ST_COUNT };
+  enum PageStop : int8_t { ST_PLAY, ST_SOUND, ST_PATTERN, ST_SCOPE, ST_MOD, ST_CV, ST_GLOBAL,
+#ifdef JF_FX
+    ST_FX,
+#endif
+    ST_COUNT };
   FLASHMEM int Stop() const {
+#ifdef JF_FX
+    if (page == PAGE_FX) return ST_FX;
+#endif
     if (page == PAGE_PLAY) return ST_PLAY;
     if (page == PAGE_CV) return ST_CV;
     if (page == PAGE_GLOBAL) return ST_GLOBAL;
@@ -304,6 +343,10 @@ public:
     if (page == PAGE_PLAY && st != ST_PLAY) { play_snap_ok = false; play_adj = false; }   // leaving PLAY
     seed_digit = -1;                                      // cancels typing a seed
     isEditing = false;
+#ifdef JF_FX
+    if (st == ST_FX) { page = PAGE_FX; fx_.Enter(); return; }
+    if (page == PAGE_FX) fx_.Leave();
+#endif
     switch (st) {
       case ST_PLAY:   page = PAGE_PLAY; return;
       case ST_CV:     page = PAGE_CV; return;
@@ -377,7 +420,12 @@ public:
     if (SeedEntry()) { seed_digit = -1; return; }
     if (page == PAGE_PLAY) PlayZero();
   }
-  FLASHMEM void OnPressX() { engine.XPress(); }    // X: drop the X lanes / bring them back on the bar
+  FLASHMEM void OnPressX() {                        // X: drop the X lanes / bring them back on the bar
+#ifdef JF_FX
+    if (page == PAGE_FX) return;                    // there, X held is the break repeat
+#endif
+    engine.XPress();
+  }
 
   // ---- which settings does this lane show? --------------------------------------
   // This is the point of lane types: a trigger lane never shows scales, a pitch
@@ -440,6 +488,9 @@ public:
 
 private:
   jf::Engine engine;
+#ifdef JF_FX
+  fx::Page fx_;
+#endif
   int8_t lane_sel = 0;
   int8_t cursor = 0;              // index into the lane's visible settings
   int8_t gcursor = 0;
@@ -1665,15 +1716,31 @@ FLASHMEM size_t AppJansFreakout::RestoreAppData(util::StreamBufferReader &s) {
 
 void AppJansFreakout::Process(OC::IOFrame *ioframe) {
   BaseController(ioframe);
+#ifdef JF_FX
+  // Triggers 3 and 4 throw and repeat from any page; holding Y or X does it on the FX page.
+  const bool on_fx = page == PAGE_FX;
+  fx_.Tick(ioframe->digital_inputs.raised(OC::DIGITAL_INPUT_3)
+             || (on_fx && OC::ui.read_immediate(OC::CONTROL_BUTTON_Y)),
+           ioframe->digital_inputs.raised(OC::DIGITAL_INPUT_4)
+             || (on_fx && OC::ui.read_immediate(OC::CONTROL_BUTTON_X)),
+           engine.BeatSeconds());
+#endif
 }
 
 FLASHMEM void AppJansFreakout::HandleAppEvent(OC::AppEvent event) {
   mod_clean = 0;                                          // a Z or A chord may have opened a menu
   seed_digit = -1;                                        // and a menu cancels typing a seed
   if (event == OC::APP_EVENT_RESUME) Resume();
+#ifdef JF_FX
+  if (event == OC::APP_EVENT_RESUME) fx_.Resume();
+  if (event == OC::APP_EVENT_SUSPEND) fx_.Suspend();
+#endif
 }
 
 void AppJansFreakout::Loop() {
+#ifdef JF_FX
+  fx_.Poll();
+#endif
 }
 
 FLASHMEM void AppJansFreakout::GetIOConfig(OC::IOConfig &ioconfig) const {

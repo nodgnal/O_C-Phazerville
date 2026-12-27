@@ -686,6 +686,14 @@ class Engine {
     return (int)((int64_t)raw * 10 / raw_per_volt_);
   }
 
+  // Length of one beat in seconds as the clock is running now, internal or external.
+  // For the FX page's echo and repeat; held to 0.2 .. 1.5 s.
+  float BeatSeconds() const {
+    const uint32_t i = (ext_sync && ext_have_period_) ? ext_inc_ : inc_;
+    const float s = i ? 4294967296.f * (kTickMicros * 1e-6f) / (float)i : 0.5f;
+    return s < 0.2f ? 0.2f : (s > 1.5f ? 1.5f : s);
+  }
+
  private:
   uint32_t mod_div_ = 0;
   uint32_t entropy_ = 0x6A09E667u, rolls_ = 0;

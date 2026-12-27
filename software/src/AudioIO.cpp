@@ -12,6 +12,9 @@
 #include "Audio/USB_F32.h"
 #include "PhzConfig.h"
 #include "usb_desc.h"
+#ifdef ENABLE_APP_FREAKOUT_FX
+#include "fx/FX_Audio.h"
+#endif
 
 namespace OC {
   namespace AudioIO {
@@ -39,6 +42,19 @@ namespace OC {
 
     AudioConnection_F32 out_conn[2];
 
+#ifdef ENABLE_APP_FREAKOUT_FX
+    fx::AudioFx* fx_stream = nullptr;
+    fx::OutputSwitch* fx_switch = nullptr;
+
+    fx::AudioFx* Fx() { return fx_stream; }
+
+    void SelectFx(bool on) {
+      if (!fx_stream) return;
+      fx_stream->SetActive(on);
+      fx_switch->SelectFx(on);
+    }
+#endif
+
     AudioStream_F32& InputStream(int interface) {
       switch (interface) {
         default:
@@ -60,23 +76,36 @@ namespace OC {
       // mixers in 24-bit USB mode) are created here for the same reason: they
       // must update after the applet chain feeding them.
       if (output_stream == nullptr) {
+        AudioStream_F32* main_out = &output_route;
+#ifdef ENABLE_APP_FREAKOUT_FX
+        // created before the codec output so they add no extra block of delay
+        fx_stream = new fx::AudioFx();
+        fx_switch = new fx::OutputSwitch();
+        new AudioConnection_F32(input_route, 0, *fx_stream, 0);
+        new AudioConnection_F32(input_route, 1, *fx_stream, 1);
+        new AudioConnection_F32(output_route, 0, *fx_switch, 0);
+        new AudioConnection_F32(output_route, 1, *fx_switch, 1);
+        new AudioConnection_F32(*fx_stream, 0, *fx_switch, 2);
+        new AudioConnection_F32(*fx_stream, 1, *fx_switch, 3);
+        main_out = fx_switch;
+#endif
         output_stream = new AudioOutputI2S2_F32();
 #if defined(AUDIO_INTERFACE)
-        out_conn[0].connect(output_route, 0, output_usb, 0);
-        out_conn[1].connect(output_route, 1, output_usb, 1);
+        out_conn[0].connect(*main_out, 0, output_usb, 0);
+        out_conn[1].connect(*main_out, 1, output_usb, 1);
 
         // monitor mix: host playback (ch 2,3) + engine out -> codec
         usbmix_f32[0] = new AudioMixer4_F32();
         usbmix_f32[1] = new AudioMixer4_F32();
         new AudioConnection_F32(input_usb, 2, *usbmix_f32[0], 0);
         new AudioConnection_F32(input_usb, 3, *usbmix_f32[1], 0);
-        new AudioConnection_F32(output_route, 0, *usbmix_f32[0], 1);
-        new AudioConnection_F32(output_route, 1, *usbmix_f32[1], 1);
+        new AudioConnection_F32(*main_out, 0, *usbmix_f32[0], 1);
+        new AudioConnection_F32(*main_out, 1, *usbmix_f32[1], 1);
         new AudioConnection_F32(*usbmix_f32[0], 0, *output_stream, 0);
         new AudioConnection_F32(*usbmix_f32[1], 0, *output_stream, 1);
 #else
-        out_conn[0].connect(output_route, 0, *output_stream, 0);
-        out_conn[1].connect(output_route, 1, *output_stream, 1);
+        out_conn[0].connect(*main_out, 0, *output_stream, 0);
+        out_conn[1].connect(*main_out, 1, *output_stream, 1);
 #endif
       }
       return output_route;

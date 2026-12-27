@@ -1,0 +1,56 @@
+# Freakout FX - a page in Jan's Freakout (first, basic version)
+
+On Jan's 8.0. Flag ENABLE_APP_FREAKOUT_FX (on in the T41 builds). The page is last in the
+A/B list, so from PLAY one press of A (up) opens it, and one press of B returns.
+
+The sequencer keeps running on this page. Echo and repeat follow Jan's tempo (BPM, or the
+external clock on trigger 1).
+
+## Controls on the FX page
+| Control | Does |
+|---|---|
+| Left turn | Pick a setting (list scrolls) |
+| Right turn | Change it |
+| Left press | Default for the picked setting |
+| Right press | Compare with the dry signal (ends when you leave the page) |
+| Hold X | Repeat the break (here X does not drop the X lanes) |
+| Hold Y | Throw into the echo |
+| Z | Run / stop, as everywhere |
+| A / B | Previous / next page, as everywhere |
+
+On every page, once FX has been opened: gate on trigger 3 = throw, gate on trigger 4 = repeat.
+
+Settings: Filter, Reso, Echo time (1/16, 1/8, dotted 1/8, 1/4), Feedback, Send (0 = throws only),
+Echo vol, Repeat (1/16, 1/8, 1/4), Reverse, Level, Input.
+
+## When FX is in the audio path
+Not until the page is first opened after power on. Then it stays, on every Jan's page, until
+the app menu is opened; Quadrants then has the outputs again. While FX is in, you hear the
+input through FX, not Quadrants.
+
+FX settings are NOT saved yet: they reset at power off. Jan's save format is unchanged.
+
+Memory: without PSRAM, 0.75 s of echo and 0.5 s of repeat (about 154 KB of RAM2), taken the
+first time the page is opened and kept until power off. With PSRAM, 2 s each.
+
+## Changes to existing files
+- apps/JansFreakout.h: short hooks, all under JF_FX. apps/JF_Engine.h: BeatSeconds().
+- AudioIO.cpp/.h: output switch between Quadrants and FX (only with the flag).
+- platformio.ini: adds the flag.
+
+## Status
+Computer tests pass (test/fx). Compiled with gcc 13 outside PlatformIO. NOT run on a module.
+
+## Test on the module
+1. Back up presets; keep your current firmware file.
+2. Build as usual and note RAM1 free and spare fast memory for each image.
+3. Jan's runs as before; page squares show one more page.
+4. Press A from PLAY, patch audio in: filter OFF, Level 100, Send 0 sounds like a direct patch.
+5. Press Z: lanes run while you stay on FX, and audio is unaffected.
+6. Sweep the filter and use dry compare: no clicks or bangs.
+7. Hold Y on a snare: it echoes in time. Change BPM on GLOBAL: the echo follows.
+8. Hold X: the break loops in time. Release: straight back to live. X lanes are not dropped.
+9. External clock on trigger 1: echo follows it.
+10. Gates on triggers 3 and 4 work from the PLAY page.
+11. Screen says NO MEM? Note it and stop.
+12. Open the app menu, go to Quadrants: its audio still works. Return to Jan's: FX is back.

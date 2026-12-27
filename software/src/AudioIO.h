@@ -3,6 +3,8 @@
 #include <Audio.h>
 #include "extern/f32/AudioStream_F32.h"
 
+namespace fx { class AudioFx; }
+
 namespace OC {
   namespace AudioIO {
     // total block size including header is 260 bytes
@@ -21,5 +23,10 @@ namespace OC {
     AudioStream_F32& InputStream(int interface = 0);
     AudioStream_F32& OutputStream();
     void Init();
+#ifdef ENABLE_APP_FREAKOUT_FX
+    // Freakout FX: null until the output path exists.
+    fx::AudioFx* Fx();
+    void SelectFx(bool on);   // true: FX drives the outputs; false: Quadrants does
+#endif
   }
 }
