@@ -122,7 +122,7 @@ static const ModInfo kModInfo[JM_COUNT] = {
   {"WD", 1, 100}, {"SL", 0, 100}, {"AC", 0, 100}, {"TI", 0, 100},
   {"PL", 0, 32},      // pulses: the top is the lane's step count
   {"SD", 0, 255},     // seed: moves by up to +-255 and wraps, so CV picks a different pattern
-  {"BK", 0, 3},       // seed bank A-D: a CV or gate picks the bank (switches on the next pass)
+  {"BK", 0, 3},       // seed bank A-D: a CV or gate picks the bank (switches on the next bar's 1)
   {"OJ", 0, 100}, {"RP", 0, 100}, {"BI", 0, 100},
   {"SK", -100, 100},  // skew of a CV shape
   {"AK", 1, 100}, {"DK", 1, 100}   // attack and decay of a CV shape, % of the cycle
@@ -367,8 +367,8 @@ class Engine {
         SetMod(eff[t], p, v);
       }
     }
-    // The bank a lane plays switches only at the start of a pattern pass (see BeginCycle),
-    // so the base seed comes from the playing bank, then any SD modulation moves it.
+    // The bank a lane plays switches only on the bar's 1 (see ApplyBar), so the base seed
+    // comes from the playing bank, then any SD modulation moves it.
     for (int t = 0; t < kLanes; ++t) {
       const int sd = (int)eff[t].seed - (int)lane[t].seed;          // CV amount on SD (0 if none)
       eff[t].seed = (uint16_t)(BankSeed(t, play_bank_[t]) + sd);
@@ -606,8 +606,8 @@ class Engine {
 
   // Preset kits: whole-engine starting points.
   //   kit 0  DRUMS   4 trigger lanes (euclid presets) + 4 CV lanes (LFO / random)
-  //   kit 1  ACID    a 3PO gate + its PITCH lane (lane 2 follows lane 1) + 3 trigger
-  //                  lanes + 3 CV lanes
+  //   kit 1  ACID    a 3PO gate + its PITCH lane (lane 2 follows lane 1) + 2 trigger
+  //                  lanes + 4 CV lanes
   static constexpr int kNumKits = 2;
   static const char *KitName(int k) { return k == 1 ? "ACID" : "DRUMS"; }
 
