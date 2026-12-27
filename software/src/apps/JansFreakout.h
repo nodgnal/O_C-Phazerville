@@ -1277,7 +1277,7 @@ private:
 
 #ifdef JF_FX
   // PLAY with Morph FX picked. Both sides use the whole bar, solid white: DARK starts full and
-  // shrinks away to the right as the number climbs to 100 %; LIFT fills from the left.
+  // shrinks away to the right as the number falls from 100 %; LIFT fills from the left.
   FLASHMEM void DrawMorph() const {
     const int m = fx_.morph();
     if (engine.freakout_at && engine.ticks - engine.freakout_at < 13333) {   // hold Y still works here
@@ -1292,7 +1292,7 @@ private:
     if (fx_.locked()) gfxInvert(0, 54, 51, 9); else gfxFrame(0, 53, 52, 11);   // inverted = locked
     if (fx_.random_on()) gfxPrint(58, 55, "*");
     ValText v;
-    if (m < 0) { v.Add("DARK "); v.Add(100 + m); v.Add("%"); }
+    if (m < 0) { v.Add("DARK "); v.Add(-m); v.Add("%"); }
     else if (m > 0) { v.Add("LIFT "); v.Add(m); v.Add("%"); }
     else v.Add("CLEAN");
     gfxPrint(126 - v.n * 6, 55, v.b);

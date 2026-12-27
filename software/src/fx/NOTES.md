@@ -29,7 +29,7 @@ Morph FX is the last setting on the left knob (one click anticlockwise from Seed
 
 | Control | Does |
 |---|---|
-| Right turn | Fader, 5 % a click: DARK 0 % (darkest) up to 100 %, CLEAN, then LIFT up to 100 % |
+| Right turn | Fader, 5 % a click: DARK 100 % (darkest) down to CLEAN, then LIFT up to 100 % |
 | Left press | Lock / unlock the fader (name inverted = locked) |
 | Right press | Random: new echo time, resonance, send and feedback for Morph. A * shows |
 | Right hold | Back to the standard Morph sound |
