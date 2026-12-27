@@ -236,6 +236,9 @@ public:
 #endif
     if (SeedEntry()) { SeedDigit(dir > 0 ? 1 : -1); return; }   // typing a seed: change the digit
     if (page == PAGE_PLAY) {                              // v8.0: adjusting = change it; else pick the lane
+#ifdef JF_FX
+      if (play_set == PS_MORPH) { fx_.MorphTurn(dir > 0 ? 1 : -1); return; }   // live at once, no lane to pick
+#endif
       if (play_adj) PlayTurn(dir);
       else PlayPick(dir);
       return;
@@ -271,6 +274,9 @@ public:
       seed_digit = -1; isEditing = false;
       return;
     }
+#ifdef JF_FX
+    if (page == PAGE_PLAY && play_set == PS_MORPH) return;
+#endif
     if (page == PAGE_PLAY) { play_adj = !play_adj; return; }   // v8.0: select the lane / group to adjust, or back
     if (page == PAGE_CV) { CursorToggle(); return; }
     if (page == PAGE_LANE && lane_page == LP_SCOPE && scope_cursor == SF_MARK) {   // NOW LINE / TICK: one press
@@ -372,6 +378,9 @@ public:
 
   // Hold right: on PLAY (right knob on one lane) cycle its group; on the PATTERN page's Seed row type a seed.
   FLASHMEM void OnHoldR() {
+#ifdef JF_FX
+    if (page == PAGE_PLAY && play_set == PS_MORPH) return;
+#endif
     if (page == PAGE_PLAY) {                              // v7.9: put the lane in G1, G2 or neither
       if (!PlayMulti()) {
         const uint8_t bit = (uint8_t)(1u << lane_sel);
@@ -400,6 +409,9 @@ public:
   }
 
   FLASHMEM void OnHoldL() {
+#ifdef JF_FX
+    if (page == PAGE_PLAY && play_set == PS_MORPH) return;
+#endif
     if (page == PAGE_LANE || (page == PAGE_PLAY && !PlayMulti())) engine.lane[lane_sel].mute ^= 1;
   }
 
@@ -726,8 +738,16 @@ private:
         gfxPixel(mid, 21);
       }
       // the selected lane is inverted; on PLAY whenever the right knob is on one lane (not ALL, G1, G2)
-      if (i == lane_sel && page != PAGE_CV && page != PAGE_GLOBAL && (page != PAGE_PLAY || !PlayMulti())) gfxInvert(x + 1, 11, 14, 8);
+      if (i == lane_sel && page != PAGE_CV && page != PAGE_GLOBAL && (page != PAGE_PLAY || (!PlayMulti() && !MorphPicked()))) gfxInvert(x + 1, 11, 14, 8);
     }
+  }
+
+  FLASHMEM bool MorphPicked() const {
+#ifdef JF_FX
+    return play_set == PS_MORPH;
+#else
+    return false;
+#endif
   }
 
   // A 3 x 5 pixel 1 or 2 (smaller than the font, so "3" and a small "1" can't read as 31).
@@ -898,10 +918,18 @@ private:
   // Octave jump, X drop (Loop added, Steps moved off PLAY; it stays on the PATTERN page).
   // v7.9: three macros follow X drop: Energy, Chaos, Space (see "macros" below).
   enum PlaySet : int8_t { PS_SEED, PS_DENS, PS_DRIFT, PS_LOOP, PS_PROB, PS_TIE, PS_SLIDE, PS_REPEAT, PS_OCTJ, PS_XDROP,
-                          PS_ENERGY, PS_CHAOS, PS_SPACE, PS_COUNT };
+                          PS_ENERGY, PS_CHAOS, PS_SPACE,
+#ifdef JF_FX
+                          PS_MORPH,                       // FX morph: the whole mix, no lanes
+#endif
+                          PS_COUNT };
   FLASHMEM static const char *PlayName(int ps) {
     static const char *const n[PS_COUNT] = { "Seed", "Density", "Drift", "Loop", "Probability", "Tie",
-                                             "Slide", "Repeat", "Octave jump", "X drop", "Energy", "Chaos", "Space" };
+                                             "Slide", "Repeat", "Octave jump", "X drop", "Energy", "Chaos", "Space",
+#ifdef JF_FX
+                                             "Morph",
+#endif
+                                           };
     return ps >= 0 && ps < PS_COUNT ? n[ps] : "?";
   }
   // The lane a PLAY setting changes for column l, or -1 if that lane does not use it.
@@ -988,6 +1016,9 @@ private:
   // Left press: every target lane gets its own random value (Seed: a roll, which waits for the bar).
   // On one lane the new value always differs from the old, so a press always changes something.
   FLASHMEM void PlayRandom() {
+#ifdef JF_FX
+    if (play_set == PS_MORPH) return;
+#endif
     play_snap_ok = false;
     int8_t t[jf::kLanes]; const int n = PlayTargets(t);
     for (int k = 0; k < n; ++k) {
@@ -1151,6 +1182,9 @@ private:
   // snapshot as a turn), so turning up brings them back in shape. A second Y, while every target still
   // reads 0, puts back the values from before the drop. Seed and X drop: nothing.
   FLASHMEM void PlayZero() {
+#ifdef JF_FX
+    if (play_set == PS_MORPH) { fx_.MorphDrop(); return; }
+#endif
     if (play_set == PS_SEED || play_set == PS_XDROP) return;
     int8_t t[jf::kLanes]; const int n = PlayTargets(t);
     if (!n) return;
@@ -1184,6 +1218,9 @@ private:
 
   FLASHMEM void DrawPlay() const {
     DrawPattern();
+#ifdef JF_FX
+    if (play_set == PS_MORPH) { DrawMorph(); return; }
+#endif
     const bool banner = engine.freakout_at && engine.ticks - engine.freakout_at < 13333;   // 0.8 s
     for (int i = 0; i < jf::kLanes && !banner; ++i) {
       const int x = i * 16;
@@ -1235,6 +1272,25 @@ private:
     }
     gfxPrint(124 - v.n * 6, 55, v.b);
   }
+
+#ifdef JF_FX
+  // PLAY with Morph picked: one wide bar, and the value (or CLEAN) with the style.
+  FLASHMEM void DrawMorph() const {
+    if (engine.freakout_at && engine.ticks - engine.freakout_at < 13333) {   // hold Y still works here
+      gfxPrint(37, 37, "FREAKOUT!"); gfxInvert(30, 33, 68, 15);
+    } else {
+      gfxFrame(2, 37, 124, 11);
+      const int w = fx_.morph() * 120 / 100;
+      if (w) gfxRect(4, 39, w, 7);
+    }
+    gfxPrint(1, 55, PlayName(play_set));
+    gfxInvert(0, 54, 31, 9);                              // the right knob is live
+    ValText v;
+    if (fx_.morph()) { v.Add(fx_.morph()); v.Add("% "); } else v.Add("CLEAN ");
+    v.Add(fx_.MorphStyle());
+    gfxPrint(124 - v.n * 6, 55, v.b);
+  }
+#endif
 
   // a short value string, built before printing so it can be right-aligned
   struct ValText {

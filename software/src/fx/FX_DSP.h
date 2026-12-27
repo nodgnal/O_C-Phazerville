@@ -46,6 +46,22 @@ inline void Clamp(Params &p) {
   p.repeat_div = ClampI(p.repeat_div, 0, kRepeatDivs - 1);
 }
 
+// Morph: one amount, 0..100, that takes the settings from where you left them towards a
+// bigger sound. DARK closes a low-pass; RISER opens a high-pass. Both add echo. It only ever
+// adds: a setting already past the target stays where it is. 0 returns the settings unchanged.
+inline Params Morph(const Params &base, int amount, bool riser) {
+  Params p = base;
+  const int m = ClampI(amount, 0, 100);
+  auto toward = [m](int from, int to) { return from + ((to - from) * m + (to >= from ? 50 : -50)) / 100; };
+  const int filter_to = riser ? (base.filter > 70 ? base.filter : 70)
+                              : (base.filter < -70 ? base.filter : -70);
+  p.filter = toward(base.filter, filter_to);
+  p.reso = toward(base.reso, base.reso > 35 ? base.reso : 35);
+  p.send = toward(base.send, base.send > 60 ? base.send : 60);
+  p.feedback = toward(base.feedback, base.feedback > 70 ? base.feedback : 70);
+  return p;
+}
+
 // Cutoff in Hz for a filter setting. Exponential, so each step sounds even.
 inline float CutoffHz(float k) {
   if (k < 0.f) return 18000.f * powf(60.f / 18000.f, -k / 100.f);
