@@ -9,9 +9,10 @@ external clock on trigger 1).
 ## Controls on the FX page
 | Control | Does |
 |---|---|
-| Left turn | Pick a setting (list scrolls) |
-| Right turn | Change it |
-| Left press | Default for the picked setting |
+| Left turn | Scroll the list (framed row). Scrolling lets go of a selected setting |
+| Left press | Select the row (it inverts); press again to let go |
+| Right turn | Change the selected setting. Does nothing while browsing |
+| Left hold | Default for the framed or selected setting |
 | Right press | Compare with the dry signal (ends when you leave the page) |
 | Hold X | Repeat the break (here X does not drop the X lanes) |
 | Hold Y | Throw into the echo |

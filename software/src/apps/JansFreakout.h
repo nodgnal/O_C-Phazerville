@@ -410,6 +410,7 @@ public:
 
   FLASHMEM void OnHoldL() {
 #ifdef JF_FX
+    if (page == PAGE_FX) { fx_.HoldLeft(); return; }
     if (page == PAGE_PLAY && play_set == PS_MORPH) return;
 #endif
     if (page == PAGE_LANE || (page == PAGE_PLAY && !PlayMulti())) engine.lane[lane_sel].mute ^= 1;

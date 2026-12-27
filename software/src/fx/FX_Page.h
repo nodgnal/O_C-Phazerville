@@ -28,10 +28,14 @@ public:
     }
   }
   FLASHMEM void Leave() {                   // never leave "dry compare" on behind your back
+    selected_ = false;                      // and come back browsing
     params_.bypass = false;
     Apply();
   }
-  FLASHMEM void Suspend() { if (used_) OC::AudioIO::SelectFx(false); }
+  FLASHMEM void Suspend() {
+    selected_ = false;
+    if (used_) OC::AudioIO::SelectFx(false);
+  }
   FLASHMEM void Resume() {
     if (!used_) return;
     Apply();
@@ -80,12 +84,15 @@ public:
   }
 
   // ---- controls ----
-  FLASHMEM void TurnLeft(int dir) {         // pick a setting
+  // Left scrolls, left press selects; the right knob only changes a selected setting.
+  FLASHMEM void TurnLeft(int dir) {         // scroll; scrolling always lets go of the setting
+    selected_ = false;
     cursor_ = ClampI(cursor_ + (dir > 0 ? 1 : -1), 0, ITEM_COUNT - 1);
     if (cursor_ < top_) top_ = cursor_;
     if (cursor_ >= top_ + kRows) top_ = cursor_ - kRows + 1;
   }
-  FLASHMEM void TurnRight(int dir) {        // change it
+  FLASHMEM void TurnRight(int dir) {        // change the selected setting
+    if (!selected_) return;
     const int step = dir > 0 ? 1 : -1;
     switch (cursor_) {
       case ITEM_FILTER:   params_.filter += dir; break;
@@ -104,7 +111,9 @@ public:
     Clamp(params_);
     Apply();
   }
-  FLASHMEM void PressLeft() {               // back to default
+  FLASHMEM void PressLeft() { selected_ = !selected_; }   // select, or let go
+  bool selected() const { return selected_; }
+  FLASHMEM void HoldLeft() {                // hold: this setting back to its default
     const Params d;
     switch (cursor_) {
       case ITEM_FILTER:   params_.filter = d.filter; break;
@@ -167,7 +176,10 @@ public:
         case ITEM_INPUT:    graphics.print(params_.mono ? "MONO L" : "STEREO"); break;
         case ITEM_MORPH:    graphics.print(MorphStyle()); break;
       }
-      if (i == cursor_) graphics.invertRect(1, y - 1, 126, 9);
+      if (i == cursor_) {                   // framed = browsing, inverted = right knob adjusts
+        if (selected_) graphics.invertRect(1, y - 1, 126, 9);
+        else graphics.drawFrame(1, y - 1, 126, 9);
+      }
     }
     // both meters on one line, so there is a clear gap under the list
     graphics.setPrintPos(1, 55); graphics.print("IN");
@@ -194,7 +206,7 @@ private:
   uint32_t meter_ms_ = 0, clip_ms_ = 0;
   bool clip_show_ = false, used_ = false;
   int morph_ = 0, morph_back_ = 0;
-  bool riser_ = false;
+  bool riser_ = false, selected_ = false;
   volatile bool throwing_ = false, repeating_ = false;
 };
 
