@@ -39,10 +39,14 @@ Morph FX is the last setting on the left knob (one click anticlockwise from Seed
 | Y press | Snap to clean; press again to jump back (works when locked) |
 | Y hold | FREAKOUT, as before |
 
-DARK closes a low-pass and adds dirt; LIFT opens a high-pass. Both add resonance, echo send
-and feedback, starting from the FX page settings. The first 40 % of each side covers 60 %
-of the change; the other 60 % of the fader is the fine part. DARK holds the resonance back a
-little around 85 % and gives it all at 100 %. Random also changes the echo time. CLEAN is exactly the FX page settings, random or
+DARK closes a low-pass (to about 95 Hz), adds dirt, takes the fizz off it, pushes the low end
+and darkens the echoes; its level comes down by up to 5 dB to match. LIFT opens a high-pass up to
+about 1 kHz at 70 % and holds it there. From 70 % noise swells underneath (it follows the drums,
+so silence stays silent) with some drive, and from 80 % the last drum hit rolls: 1/8, then 1/16
+at 90 %, 1/32 at 98 %. STUTTER overrides the roll. Both sides add resonance, echo send and
+feedback, starting from the FX page settings. The first 40 % of each side covers 60 % of the
+change; the other 60 % of the fader is the fine part. DARK holds the resonance back a little
+around 85 % and gives it all at 100 %. Random also changes the echo time. CLEAN is exactly the FX page settings, random or
 not. Echoes already sounding ring out. Not saved.
 
 ## GLITCH, the second Morph set

@@ -60,7 +60,7 @@ int main() {
         "steps back to clean; CRUSH keeps its fine clicks");
   // stacking: both sets reach the sound
   const fx::Params s = fx::Glitch(fx::Morph(d, -100), -100);
-  Check(s.filter == -85 && s.drive == 100 && s.crush == 1000, "stacks on DARK");
+  Check(s.filter == -92 && s.drive == 100 && s.crush == 1000, "stacks on DARK");
 
   // STUTTER: loops the last hit, in time
   for (int m : { 12, 25, 38, 50, 62, 75, 88, 100 }) {

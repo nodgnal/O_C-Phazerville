@@ -1,5 +1,6 @@
 // Freakout FX - audio maths. Plain C++ (no Teensy code) so it can be tested on a computer.
-// Signal path: input -> break repeat / stutter -> DJ filter -> dirt -> crush -> (+ dub echo) -> level.
+// Signal path: input -> break repeat / stutter -> DJ filter -> dirt -> DARK weight -> crush
+// -> (+ dub echo) -> (+ LIFT noise) -> level.
 #pragma once
 #include <math.h>
 #include <stdint.h>
@@ -25,7 +26,9 @@ struct Params {
   bool reverse = false;
   bool bypass = false;
   int drive = 0;        // dirt, 0..100. Only Morph() sets it
-  // only Glitch() sets the rest
+  int dark = 0;         // 0..1000: fizz off, low end up, darker echoes. Only Morph() sets it
+  int noise = 0;        // 0..1000: riser noise that follows the drums. Only Morph() sets it
+  // Glitch() sets the rest (Morph() also uses stutter, for the LIFT roll)
   int crush = 0;        // 0..1000, 0 = off
   int crush_rate = 16;  // at full: hold each sample this many samples
   int crush_bits = 5;   // at full: this many bits
@@ -53,6 +56,8 @@ inline void Clamp(Params &p) {
   p.echo_level = ClampI(p.echo_level, 0, 100);
   p.repeat_div = ClampI(p.repeat_div, 0, kRepeatDivs - 1);
   p.drive = ClampI(p.drive, 0, 100);
+  p.dark = ClampI(p.dark, 0, 1000);
+  p.noise = ClampI(p.noise, 0, 1000);
   p.crush = ClampI(p.crush, 0, 1000);
   p.crush_rate = ClampI(p.crush_rate, 1, 32);
   p.crush_bits = ClampI(p.crush_bits, 3, 16);
@@ -61,14 +66,15 @@ inline void Clamp(Params &p) {
 }
 
 // Morph: one position, -100..+100, that takes the settings from where you left them towards a
-// bigger sound. Below 0 is DARK (closes a low-pass and adds dirt), above 0 is LIFT (opens a
-// high-pass). Both add resonance, echo send and feedback, and never turn one of those down: a
-// setting already past the end value stays where it is. 0 returns the settings unchanged.
+// bigger sound. Below 0 is DARK (closes a low-pass, adds dirt and weight). Above 0 is LIFT:
+// opens a high-pass up to 70 %, then holds it and adds noise and drive, with a drum roll from
+// 80 %. Both add resonance, echo send and feedback, and never turn one of those down: a setting
+// already past the end value stays where it is. 0 returns the settings unchanged.
 struct Flavour {
   int reso = 80, send = 80, feedback = 86;  // where each ends up at 100 %
   int echo_div = -1;                        // -1 keeps the FX page's echo time
 };
-static constexpr int kMorphFilter = 85;
+static constexpr int kDarkFilter = 92, kLiftFilter = 68;   // where the filter ends up
 
 // Knob travel to effect, both in 0..100 (result in tenths of a percent): the first 40 % of the
 // fader covers 60 % of the change quickly, and the other 60 % of the fader spreads out the rest.
@@ -90,8 +96,13 @@ inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) 
   const int a = MorphCurve(m);
   auto toward = [a](int from, int to) { return from + ((to - from) * a + (to >= from ? 500 : -500)) / 1000; };
   auto more = [&toward](int from, int to) { return toward(from, from > to ? from : to); };
-  p.filter = toward(base.filter, lift ? (base.filter > kMorphFilter ? base.filter : kMorphFilter)
-                                      : (base.filter < -kMorphFilter ? base.filter : -kMorphFilter));
+  if (lift) {   // the filter arrives at 70 % (a = 800) and stays there
+    const int to = base.filter > kLiftFilter ? base.filter : kLiftFilter;
+    const int f = a >= 800 ? 1000 : a * 5 / 4;
+    p.filter = base.filter + ((to - base.filter) * f + 500) / 1000;
+  } else {
+    p.filter = toward(base.filter, base.filter < -kDarkFilter ? base.filter : -kDarkFilter);
+  }
   p.reso = more(base.reso, fl.reso);
   if (!lift && a > 600) {   // DARK: ease the resonance through the loud patch, back in full at 100 %
     const int top = base.reso > fl.reso ? base.reso : fl.reso;
@@ -101,7 +112,20 @@ inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) 
   }
   p.send = more(base.send, fl.send);
   p.feedback = more(base.feedback, fl.feedback);
-  if (!lift) p.drive = toward(base.drive, 100);
+  if (!lift) {
+    p.drive = toward(base.drive, 100);
+    p.dark = a;
+    p.level = base.level - base.level * a * 45 / 100000;   // up to 5 dB down: weight and resonance add level
+  } else {
+    const int push = a > 800 ? (a - 800) * 5 : 0;          // 0..1000 over the top 30 %
+    p.noise = push;
+    if (base.drive < 45) p.drive = base.drive + (45 - base.drive) * push / 1000;
+    p.level = base.level - base.level * push / 7000;
+    if (m >= 80) {                                         // the roll, in beats
+      p.stutter = m >= 98 ? 0.125f : (m >= 90 ? 0.25f : 0.5f);
+      p.stutter_rev = false;
+    }
+  }
   if (fl.echo_div >= 0) p.echo_div = fl.echo_div;
   return p;
 }
@@ -222,6 +246,8 @@ public:
     glide_ = 1.f - expf(-1.f / (0.120f * sr_));   // echo time bends like tape
     hp_c_ = 1.f - expf(-6.2831853f * 150.f / sr_);
     lp_c_ = 1.f - expf(-6.2831853f * 3500.f / sr_);
+    low_c_ = 1.f - expf(-6.2831853f * 150.f / sr_);
+    noise_fall_ = 1.f - 1.f / (0.400f * sr_);
     Reset();
   }
 
@@ -236,6 +262,8 @@ public:
     for (int c = 0; c < 2; ++c) ic1_[c] = ic2_[c] = 0.f;
     k_ = 0.f; r_ = 0.f; drive_ = 0.f; crush_ = 0.f; env_ = 0.f; since_hit_ = kNoHit; anchored_ = false; lock_ = -1;
     ResetCrush();
+    ResetDark();
+    dark_ = 0.f; noise_ = 0.f; noise_amp_ = 0.f; noise_lp_[0] = noise_lp_[1] = 0.f;
     level_ = 1.f; wet_ = 0.f; on_ = 1.f; highpass_ = false;
     send_ = 0.f; elevel_ = 0.f; fb_ = 0.f; knee_ = 0.f; delay_ = 0.f; hp_ = lp_ = 0.f;
     echo_w_ = rep_w_ = 0; filled_ = 0; rep_mix_ = 0.f; looping_ = false;
@@ -296,6 +324,20 @@ public:
       float wet_t = fabsf(k_) / 5.f;
       if (wet_t > 1.f) wet_t = 1.f;
       const float wet_step = (wet_t - wet_) / (float)len;
+
+      // ---- DARK weight and LIFT noise for this chunk ----
+      dark_ += (p.dark * 0.001f - dark_) * chunk_smooth;
+      if (p.dark == 0 && dark_ < 0.002f && dark_ != 0.f) { dark_ = 0.f; ResetDark(); }
+      float fizz_c = 0.f, fizz_mix = 0.f, echo_lp_c = lp_c_;
+      if (dark_ > 0.f) {
+        fizz_c = 1.f - expf(-6.2831853f * 18000.f * powf(1200.f / 18000.f, dark_) / sr_);
+        echo_lp_c = 1.f - expf(-6.2831853f * 3500.f * powf(800.f / 3500.f, dark_) / sr_);
+        fizz_mix = dark_ * 20.f > 1.f ? 1.f : dark_ * 20.f;
+      }
+      noise_ += (p.noise * 0.001f - noise_) * chunk_smooth;
+      if (p.noise == 0 && noise_ < 0.002f) noise_ = 0.f;
+      float noise_c = 0.f;
+      if (noise_ > 0.f) noise_c = 1.f - expf(-6.2831853f * 800.f * powf(7.5f, noise_) / sr_);   // 800 Hz to 6 kHz
 
       // ---- crush settings for this chunk ----
       crush_ += (p.crush * 0.001f - crush_) * chunk_smooth;
@@ -414,6 +456,16 @@ public:
         if (grit > 0.f)
           for (int c = 0; c < 2; ++c) y[c] = Dirt(y[c], grit);
 
+        // ---- DARK weight: take the fizz off, push the low end ----
+        if (dark_ > 0.f)
+          for (int c = 0; c < 2; ++c) {
+            fizz_[c] += (y[c] - fizz_[c]) * fizz_c;
+            low_[c] += (fizz_[c] - low_[c]) * low_c_;
+            y[c] += (SoftKnee(fizz_[c] + low_[c] * 0.45f * dark_) - y[c]) * fizz_mix;
+          }
+        else
+          for (int c = 0; c < 2; ++c) fizz_[c] = y[c];   // so switching DARK in does not start from silence
+
         // ---- crush and squelch ----
         if (crush_ > 0.f) {
           phase_ += hold_step;
@@ -442,7 +494,7 @@ public:
           float e = Unpack16(echo_[a]) + (Unpack16(echo_[b]) - Unpack16(echo_[a])) * frac;
 
           hp_ += (e - hp_) * hp_c_;                // thin the lows of each repeat
-          lp_ += ((e - hp_) - lp_) * lp_c_;        // and soften the highs
+          lp_ += ((e - hp_) - lp_) * echo_lp_c;        // and soften the highs
           const float back = lp_ * fb_ + (y[0] + y[1]) * 0.5f * send_;
           echo_[echo_w_] = Pack16(SoftKnee(back));
           if (++echo_w_ >= echo_len_) echo_w_ = 0;
@@ -454,6 +506,22 @@ public:
           for (int c = 0; c < 2; ++c) {
             y[c] += add;
             if (knee_ > 0.f) y[c] += (SoftKnee(y[c]) - y[c]) * knee_;
+          }
+        }
+
+        // ---- LIFT noise: swells with the push, follows the drums, silent when they are ----
+        if (noise_ > 0.f) {
+          const float al = fabsf(raw[0]), ar = fabsf(raw[1]);
+          const float v = al > ar ? al : ar;
+          if (v > noise_amp_) noise_amp_ += (v - noise_amp_) * fast_;
+          else noise_amp_ *= noise_fall_;
+          if (noise_amp_ < 1e-5f) noise_amp_ = 0.f;
+          const float amp = 0.22f * noise_ * noise_ * noise_amp_;
+          for (int c = 0; c < 2; ++c) {
+            seed_ ^= seed_ << 13; seed_ ^= seed_ >> 17; seed_ ^= seed_ << 5;
+            const float white = (float)(int32_t)seed_ * (1.f / 2147483648.f);
+            noise_lp_[c] += (white - noise_lp_[c]) * noise_c;
+            y[c] = SoftKnee(y[c] + (white - noise_lp_[c]) * amp);
           }
         }
 
@@ -493,6 +561,7 @@ public:
 private:
   static constexpr int kNoHit = 1 << 28;
   static constexpr int kPreHit = 64;         // keep the front of the hit
+  void ResetDark() { fizz_[0] = fizz_[1] = low_[0] = low_[1] = 0.f; }
   void ResetCrush() {
     phase_ = 1.f;
     for (int c = 0; c < 2; ++c) held_[c] = cr1_[c] = cr2_[c] = 0.f;
@@ -508,6 +577,9 @@ private:
   float k_ = 0.f, r_ = 0.f, level_ = 1.f, wet_ = 0.f, on_ = 1.f;
   bool highpass_ = false;
   float drive_ = 0.f;
+  float dark_ = 0.f, low_c_ = 0.02f, fizz_[2] = {0, 0}, low_[2] = {0, 0};
+  float noise_ = 0.f, noise_amp_ = 0.f, noise_fall_ = 1.f, noise_lp_[2] = {0, 0};
+  uint32_t seed_ = 0x2545f491u;
   float crush_ = 0.f, phase_ = 1.f, held_[2] = {0, 0}, cr1_[2] = {0, 0}, cr2_[2] = {0, 0};
   float env_ = 0.f;
   int since_hit_ = kNoHit;

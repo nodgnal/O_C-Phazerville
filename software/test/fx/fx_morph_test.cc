@@ -1,5 +1,6 @@
 // Morph: g++ -std=c++17 -O2 -Wall -Wextra -fsanitize=address,undefined -I../../src fx_morph_test.cc
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 #include "fx/FX_DSP.h"
 static int bad = 0;
@@ -9,11 +10,20 @@ int main() {
   const fx::Params z = fx::Morph(d, 0);
   Check(z.filter == d.filter && z.reso == d.reso && z.send == d.send && z.feedback == d.feedback, "0 % changes nothing");
   const fx::Params a = fx::Morph(d, -100), b = fx::Morph(d, 100);
-  Check(a.filter == -85 && a.send == 80 && a.feedback == 86 && a.reso == 80 && a.drive == 100, "DARK at 100 %");
-  Check(b.filter == 85 && b.send == 80 && b.feedback == 86 && b.reso == 80 && b.drive == 0, "LIFT at 100 %");
-  fx::Params hot; hot.filter = -90; hot.feedback = 95; hot.send = 80; hot.reso = 90;
+  Check(a.filter == -92 && a.send == 80 && a.feedback == 86 && a.reso == 80 && a.drive == 100 && a.dark == 1000
+        && a.noise == 0 && a.stutter == 0.f && a.level == 55, "DARK at 100 %");
+  Check(b.filter == 68 && b.send == 80 && b.feedback == 86 && b.reso == 80 && b.drive == 45 && b.noise == 1000
+        && b.dark == 0 && b.stutter == 0.125f && b.level == 86, "LIFT at 100 %");
+  const fx::Params q = fx::Morph(d, 70);
+  Check(q.filter == 68 && q.noise == 0 && q.drive == 0 && q.level == 100 && fx::Morph(d, 40).filter == 51,
+        "LIFT: filter arrives at 70 %, the push comes after");
+  Check(fx::Morph(d, 78).stutter == 0.f && fx::Morph(d, 80).stutter == 0.5f && fx::Morph(d, 90).stutter == 0.25f
+        && fx::Morph(d, 98).stutter == 0.125f, "roll: 1/8 at 80, 1/16 at 90, 1/32 at 98");
+  Check(fx::Glitch(fx::Morph(d, 100), 12).stutter == 1.f && fx::Glitch(fx::Morph(d, 100), -100).stutter == 0.125f,
+        "STUTTER overrides the roll, CRUSH keeps it");
+  fx::Params hot; hot.filter = -95; hot.feedback = 95; hot.send = 80; hot.reso = 90;
   const fx::Params h = fx::Morph(hot, -100);
-  Check(h.filter == -90 && h.feedback == 95 && h.send == 80 && h.reso == 90, "never turns a setting back down");
+  Check(h.filter == -95 && h.feedback == 95 && h.send == 80 && h.reso == 90, "never turns a setting back down");
   bool mono = true; int last = 0;
   for (int m = 0; m <= 100; m += 5) { const int f = fx::Morph(d, -m).filter; mono = mono && f <= last; last = f; }
   Check(mono, "filter moves one way");
@@ -32,7 +42,9 @@ int main() {
     for (int blk = 0; blk < 1400; ++blk) {
       const int m = blk < 800 ? (blk / 40) * 5 : 0;
       for (int i = 0; i < 128; ++i, ++n) l[i] = r[i] = 0.5f * sinf(6.2831853f * 90.f * n / sr);
-      core.Process(l, r, 128, fx::Morph(d, lift ? m : -m, fl), live);
+      fx::Params sp = fx::Morph(d, lift ? m : -m, fl);
+      sp.noise = 0;                              // noise is all sharp steps: leave it out of the click check
+      core.Process(l, r, 128, sp, live);
       for (int i = 0; i < 128; ++i) {
         const float s = fabsf(l[i] - prev); prev = l[i];
         if (s > step) step = s;
@@ -56,7 +68,8 @@ int main() {
   // worst case: a loud tone sitting on each end's resonance, with the hottest random flavour
   fx::Flavour max; max.reso = 88; max.send = 90; max.feedback = 88;
   for (int lift = 0; lift < 2; ++lift) {
-    const fx::Params p = fx::Morph(d, lift ? 100 : -100, max);
+    fx::Params p = fx::Morph(d, lift ? 100 : -100, max);
+    p.stutter = 0.f;                             // the roll holds its hit on purpose
     const float hz = fx::CutoffHz((float)p.filter);
     fx::Core core; core.Init(sr);
     core.SetBuffers(echo.data(), (int)echo.size(), rep.data(), (int)rep.size() / 2);
@@ -104,7 +117,7 @@ int main() {
       core.Process(l, r, 128, fx::Morph(d, -m), live);
       for (int i = 0; i < 128; ++i) {
         const float c = fabsf(l[i] - 2.f * p1 + p2); p2 = p1; p1 = l[i];
-        if (blk > 2 && c > corner) corner = c;
+        if (blk > 2 && c > corner) { corner = c; if (getenv("AT")) printf("corner %.4f blk %d i %d\n", c, blk, i); }
       }
     }
     printf("     drop and back with echo, sharpest corner %.4f\n", corner);
@@ -128,6 +141,47 @@ int main() {
     for (int i = 0; i < 128; ++i) if (fabsf(x[i] - y[i]) > diff) diff = fabsf(x[i] - y[i]);
     printf("     after DARK and back, largest difference %.7f\n", diff);
     Check(diff < 1e-6f, "back to clean is clean");
+  }
+  // drum-like hits: the roll loops in time, noise follows the drums, turning back is exact
+  {
+    auto drum = [&](long n) { const float t = (float)(n % (long)(sr / 2)) / sr; return 0.8f * expf(-t * 25.f) * sinf(6.2831853f * 180.f * t + 1.2f); };
+    fx::Core core; core.Init(sr);
+    core.SetBuffers(nullptr, 0, rep.data(), (int)rep.size() / 2);
+    core.Reset();
+    fx::Live live; live.throwing = live.repeating = false; live.beat_s = 0.5f;
+    float l[128], r[128], peak = 0.f, silent = 0.f; long n = 0;
+    auto run = [&](int m, int blocks, bool drums) {
+      for (int blk = 0; blk < blocks; ++blk) {
+        for (int i = 0; i < 128; ++i, ++n) l[i] = r[i] = drums ? drum(n) : 0.f;
+        core.Process(l, r, 128, fx::Morph(d, m), live);
+        for (int i = 0; i < 128; ++i) peak = fmaxf(peak, fabsf(l[i]));
+      }
+    };
+    run(0, 600, true);
+    run(100, 700, true);
+    Check(core.looping() && core.loop_length() == fx::FitSamples(0.0625f, sr, (int)rep.size() / 2), "roll is running at 100 %");
+    run(76, 100, true);
+    Check(!core.looping() && peak <= 1.f, "below 80 % the drums come back");
+    run(100, 200, false); run(78, 100, false);
+    run(78, 2000, false);
+    for (int i = 0; i < 128; ++i) silent = fmaxf(silent, fabsf(l[i]));
+    Check(silent < 1e-4f, "no drums, no noise");
+  }
+  {
+    auto render = [&](bool moved, float *last) {
+      fx::Core core; core.Init(sr); core.Reset();
+      fx::Live live; live.throwing = live.repeating = false; live.beat_s = 0.5f;
+      float l[128], r[128]; long n = 0;
+      for (int blk = 0; blk < 1200; ++blk) {
+        for (int i = 0; i < 128; ++i, ++n) l[i] = r[i] = 0.5f * sinf(6.2831853f * 90.f * n / sr);
+        core.Process(l, r, 128, fx::Morph(d, moved && blk < 400 ? 100 : 0), live);
+      }
+      for (int i = 0; i < 128; ++i) last[i] = l[i];
+    };
+    float x[128], y[128]; render(false, x); render(true, y);
+    float diff = 0.f;
+    for (int i = 0; i < 128; ++i) diff = fmaxf(diff, fabsf(x[i] - y[i]));
+    Check(diff < 1e-6f, "back from LIFT is clean");
   }
   puts(bad ? "FAILED" : "ALL PASSED");
   return bad;
