@@ -139,8 +139,8 @@ inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) 
 
 // Glitch: the second set of Morph positions, stacked on top of the first. Below 0 is CRUSH
 // (fewer samples and bits, then a resonant squelch that opens on each hit; darker from 65 %,
-// with echo from 80 %), above 0 is STUTTER:
-// loops the last drum hit at 1/4, 1/8, 1/16, 1/32 notes, then back up in reverse from halfway.
+// with echo from 80 %), above 0 is STUTTER: loops the last drum hit at 1/4, 1/8, 1/16, 1/32
+// notes, then back up in reverse from halfway.
 struct Grit {
   int rate = 16, bits = 5, reso = 75;
   bool triplet = false;
@@ -373,12 +373,12 @@ public:
       }
 
       // from 65 % of CRUSH a low-pass closes, taming the top end it creates
-      const float crush_dark_from = MorphCurve(65) * 0.001f;
-      float dark_c = 0.f, dark_mix = 0.f;
-      if (crush_ > crush_dark_from) {
-        const float t = (crush_ - crush_dark_from) / (1.f - crush_dark_from);
-        dark_c = 1.f - expf(-6.2831853f * 12000.f * powf(2000.f / 12000.f, t) / sr_);
-        dark_mix = t * 4.f > 1.f ? 1.f : t * 4.f;
+      const float cut_from = MorphCurve(65) * 0.001f;
+      float cut_c = 0.f, cut_mix = 0.f;
+      if (crush_ > cut_from) {
+        const float t = (crush_ - cut_from) / (1.f - cut_from);
+        cut_c = 1.f - expf(-6.2831853f * 12000.f * powf(2000.f / 12000.f, t) / sr_);
+        cut_mix = t * 4.f > 1.f ? 1.f : t * 4.f;
       }
 
       // start a repeat once enough audio has been recorded. STUTTER holds on to the last drum
@@ -497,13 +497,13 @@ public:
             const float v2 = cr2_[c] + c2 * cr1_[c] + c3 * v3;
             cr1_[c] = 2.f * v1 - cr1_[c];
             cr2_[c] = 2.f * v2 - cr2_[c];
-            float out = SoftKnee(v2);
-            if (dark_mix > 0.f) {
-              cl1_[c] += (out - cl1_[c]) * dark_c;
-              cl2_[c] += (cl1_[c] - cl2_[c]) * dark_c;
-              out += (cl2_[c] - out) * dark_mix;
-            } else cl1_[c] = cl2_[c] = out;          // ready to fade in without a jump
-            y[c] += (out - y[c]) * cmix;
+            float wet = SoftKnee(v2);
+            if (cut_mix > 0.f) {
+              cl1_[c] += (wet - cl1_[c]) * cut_c;
+              cl2_[c] += (cl1_[c] - cl2_[c]) * cut_c;
+              wet += (cl2_[c] - wet) * cut_mix;
+            } else cl1_[c] = cl2_[c] = wet;          // ready to fade in without a jump
+            y[c] += (wet - y[c]) * cmix;
           }
         }
 

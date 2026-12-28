@@ -41,8 +41,8 @@ Morph FX is the last setting on the left knob (one click anticlockwise from Seed
 | Y hold | FREAKOUT, as before |
 
 DARK closes a low-pass (to about 95 Hz), adds dirt, takes the fizz off it, pushes the low end
-and darkens the echoes; its level is trimmed so it stays about as loud as CLEAN. LIFT opens a high-pass up to
-about 1 kHz at 70 % and holds it there. From 70 % noise swells underneath (it follows the drums,
+and darkens the echoes; its level is trimmed so it stays about as loud as CLEAN. LIFT
+opens a high-pass up to about 1 kHz at 70 % and holds it there. From 70 % noise swells underneath (it follows the drums,
 so silence stays silent) with some drive, and from 80 % the last drum hit rolls: 1/8, then 1/16
 at 90 %, 1/32 at 98 %. STUTTER overrides the roll. Both sides add resonance, echo send and
 feedback, starting from the FX page settings. The first 40 % of each side covers 60 % of the
@@ -110,9 +110,9 @@ module: the DARK level trim and the CRUSH low-pass and echo.
 13. PLAY, one click anticlockwise: Morph FX. DARK gets deep and heavy. LIFT thins up to 70 %, then
     noise, then the roll from 80 %. Left press locks, right press randomises, right hold goes
     back, Y: clean, Y: back.
-14. Compare the loudness of DARK 100 %, CLEAN and LIFT 100 %; watch for CLP.
+14. DARK from 50 to 100 % sits about level with CLEAN. Compare LIFT 100 %; watch for CLP.
 15. Sweep fast through CLEAN after a random press: no bang as the echo time changes.
 16. Open the app menu, go to Quadrants: its audio still works. Return to Jan's: FX is back.
-17. Hold left: Glitch FX. Left crushes; right steps the stutter 1/4 to 1/32, then in reverse.
+17. Hold left: Glitch FX. Left crushes, darker from 65 % with echo from 80 %; right steps the stutter 1/4 to 1/32, then in reverse.
 18. Leave DARK on and add STUTTER: both heard. Y: both clean; Y: both back. No bangs.
 19. Listen for dropouts with DARK, CRUSH and echo all at full.
