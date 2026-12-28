@@ -1,5 +1,5 @@
 // Freakout FX - audio maths. Plain C++ (no Teensy code) so it can be tested on a computer.
-// Signal path: input -> break repeat -> DJ filter -> (+ dub echo) -> level.
+// Signal path: input -> break repeat / stutter -> DJ filter -> dirt -> crush -> (+ dub echo) -> level.
 #pragma once
 #include <math.h>
 #include <stdint.h>
@@ -24,13 +24,13 @@ struct Params {
   int repeat_div = 1;   // 1/16, 1/8, 1/4
   bool reverse = false;
   bool bypass = false;
-  int drive = 0;                            // dirt, 0..100. Only Morph sets it
-  // Glitch set (only Glitch() sets these)
-  int crush = 0;                            // 0..1000, 0 = off
-  int crush_rate = 16;                      // at full: hold each sample this long
-  int crush_bits = 5;                       // at full: this many bits
-  int crush_reso = 75;                      // squelch resonance at full
-  float stutter = 0.f;                      // loop length in beats, 0 = off
+  int drive = 0;        // dirt, 0..100. Only Morph() sets it
+  // only Glitch() sets the rest
+  int crush = 0;        // 0..1000, 0 = off
+  int crush_rate = 16;  // at full: hold each sample this many samples
+  int crush_bits = 5;   // at full: this many bits
+  int crush_reso = 75;  // squelch resonance at full
+  float stutter = 0.f;  // loop length in beats, 0 = off
   bool stutter_rev = false;
 };
 
@@ -50,20 +50,20 @@ inline void Clamp(Params &p) {
   p.echo_div = ClampI(p.echo_div, 0, kEchoDivs - 1);
   p.feedback = ClampI(p.feedback, 0, 95);
   p.send = ClampI(p.send, 0, 100);
+  p.echo_level = ClampI(p.echo_level, 0, 100);
+  p.repeat_div = ClampI(p.repeat_div, 0, kRepeatDivs - 1);
   p.drive = ClampI(p.drive, 0, 100);
   p.crush = ClampI(p.crush, 0, 1000);
   p.crush_rate = ClampI(p.crush_rate, 1, 32);
   p.crush_bits = ClampI(p.crush_bits, 3, 16);
   p.crush_reso = ClampI(p.crush_reso, 0, 90);
   if (!(p.stutter > 0.f)) p.stutter = 0.f;
-  p.echo_level = ClampI(p.echo_level, 0, 100);
-  p.repeat_div = ClampI(p.repeat_div, 0, kRepeatDivs - 1);
 }
 
 // Morph: one position, -100..+100, that takes the settings from where you left them towards a
 // bigger sound. Below 0 is DARK (closes a low-pass and adds dirt), above 0 is LIFT (opens a
-// high-pass). Both add resonance, echo send and feedback. It only ever adds: a setting already
-// past the end value stays where it is. 0 returns the settings unchanged.
+// high-pass). Both add resonance, echo send and feedback, and never turn one of those down: a
+// setting already past the end value stays where it is. 0 returns the settings unchanged.
 struct Flavour {
   int reso = 80, send = 80, feedback = 86;  // where each ends up at 100 %
   int echo_div = -1;                        // -1 keeps the FX page's echo time
@@ -108,14 +108,15 @@ inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) 
 
 // Glitch: the second set of Morph positions, stacked on top of the first. Below 0 is CRUSH
 // (fewer samples and bits, then a resonant squelch that opens on each hit), above 0 is STUTTER
-// (loops the last drum hit: 1/4, 1/8, 1/16, 1/32 of a bar's notes, then 1/16 reversed).
+// (loops the last drum hit at 1/4, 1/8, 1/16 or 1/32 notes, then 1/16 reversed).
 struct Grit {
   int rate = 16, bits = 5, reso = 75;
   int rev_from = 94;                        // STUTTER flips to reverse from here
   bool triplet = false;
 };
 
-// 0 none, 1 = 1/4, 2 = 1/8, 3 = 1/16, 4 = 1/32, 5 = reversed
+// Which length a STUTTER position plays: 0 none, 1 = 1/4, 2 = 1/8, 3 = 1/16, 4 = 1/32,
+// 5 = 1/16 reversed.
 inline int StutterZone(int m, const Grit &g = Grit()) {
   if (m <= 0) return 0;
   if (m >= g.rev_from) return 5;
@@ -226,7 +227,8 @@ public:
   void Reset() {
     for (int c = 0; c < 2; ++c) ic1_[c] = ic2_[c] = 0.f;
     k_ = 0.f; r_ = 0.f; drive_ = 0.f; crush_ = 0.f; env_ = 0.f; since_hit_ = kNoHit; anchored_ = false; lock_ = -1;
-    ResetCrush(); level_ = 1.f; wet_ = 0.f; on_ = 1.f; highpass_ = false;
+    ResetCrush();
+    level_ = 1.f; wet_ = 0.f; on_ = 1.f; highpass_ = false;
     send_ = 0.f; elevel_ = 0.f; fb_ = 0.f; knee_ = 0.f; delay_ = 0.f; hp_ = lp_ = 0.f;
     echo_w_ = rep_w_ = 0; filled_ = 0; rep_mix_ = 0.f; looping_ = false;
     if (echo_) memset(echo_, 0, echo_len_ * sizeof(int16_t));
@@ -501,8 +503,10 @@ private:
   float crush_ = 0.f, phase_ = 1.f, held_[2] = {0, 0}, cr1_[2] = {0, 0}, cr2_[2] = {0, 0};
   float env_ = 0.f;
   int since_hit_ = kNoHit;
+  // STUTTER: a loop "anchored" on a drum hit counts forward from loop_start_
   bool anchored_ = false;
-  int lock_ = -1, loop_start_ = 0, beat_len_ = 0;
+  int lock_ = -1;             // samples recorded since the held hit, -1 = none held
+  int loop_start_ = 0, beat_len_ = 0;
 
   int16_t *echo_ = nullptr, *rep_ = nullptr;
   int echo_len_ = 0, rep_frames_ = 0, echo_w_ = 0, rep_w_ = 0;

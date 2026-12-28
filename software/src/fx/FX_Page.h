@@ -1,6 +1,7 @@
 // Freakout FX as a page of Jan's Freakout. The sequencer keeps running, and the echo
 // and repeat follow its tempo. Everything about the page is here; JansFreakout.h only
-// has short hooks into it (search for JF_FX).
+// has short hooks into it (search for JF_FX). Morph FX and Glitch FX, played from Jan's
+// PLAY page, live here too.
 //
 // FX stays out of the audio path until the page is first opened. After that it stays in
 // while Jan's is the current app, on every page, and leaves when the app menu is opened.
@@ -137,7 +138,6 @@ public:
     Apply();
   }
   FLASHMEM void PressLeft() { selected_ = !selected_; }   // select, or let go
-  bool selected() const { return selected_; }
   FLASHMEM void HoldLeft() {                // hold: this setting back to its default
     const Params d;
     switch (cursor_) {

@@ -1,7 +1,7 @@
-# Freakout FX - a page in Jan's Freakout (first, basic version)
+# Freakout FX - effects inside Jan's Freakout
 
-On Jan's 8.0. Flag ENABLE_APP_FREAKOUT_FX (on in the T41 builds). The page is last in the
-A/B list, so from PLAY one press of A (up) opens it, and one press of B returns.
+On Jan's 8.0. Flag ENABLE_APP_FREAKOUT_FX (on in the T41 builds). The FX page is last in the
+A/B list (after GLOBAL), so from PLAY one press of A (up) opens it, and one press of B returns.
 
 The sequencer keeps running on this page. Echo and repeat follow Jan's tempo (BPM, or the
 external clock on trigger 1).
@@ -22,7 +22,10 @@ external clock on trigger 1).
 On every page, once FX has been opened: gate on trigger 3 = throw, gate on trigger 4 = repeat.
 
 Settings: Filter, Reso, Echo time (1/16, 1/8, dotted 1/8, 1/4), Feedback, Send (0 = throws only),
-Echo vol, Repeat (1/16, 1/8, 1/4), Reverse, Level, Input.
+Echo vol, Repeat (1/16, 1/8, 1/4), Reverse, Level, Input (STEREO or MONO L).
+
+The header reads FX, DRY, THROW, REPEAT, MORPH or GLITCH (those two while that set is off
+CLEAN), or NO MEM.
 
 ## Morph FX, on Jan's PLAY page
 Morph FX is the last setting on the left knob (one click anticlockwise from Seed).
@@ -39,42 +42,50 @@ Morph FX is the last setting on the left knob (one click anticlockwise from Seed
 DARK closes a low-pass and adds dirt; LIFT opens a high-pass. Both add resonance, echo send
 and feedback, starting from the FX page settings. The first 40 % of each side covers 60 %
 of the change; the other 60 % of the fader is the fine part. DARK holds the resonance back a
-little around 85 % and gives it all at 100 %. CLEAN is exactly the FX page settings, random or
+little around 85 % and gives it all at 100 %. Random also changes the echo time. CLEAN is exactly the FX page settings, random or
 not. Echoes already sounding ring out. Turning the fader puts FX in the audio path, the same
 as opening the FX page. Not saved.
 
 ## GLITCH, the second Morph set
-Hold the left knob on Morph FX to swap between MORPH and GLITCH. Both keep their positions and
+Hold the left knob on Morph FX to swap between Morph FX and Glitch FX (the name on screen). Both keep their positions and
 stack. Turn, lock, random and right hold work on the set showing; Y drops and restores both.
 The thin line under the bar is the other set.
 
 | Right turn | Does |
 |---|---|
 | Left of CLEAN: CRUSH | Fewer samples and bits, then a resonant squelch that opens on each hit |
-| Right of CLEAN: STUTTER | Loops the last drum hit: 1/4 (from 5 %), 1/8 (30), 1/16 (56), 1/32 (76), reverse (94) |
+| Right of CLEAN: STUTTER | Loops the last drum hit: 1/4 (from 5 %), 1/8 (30), 1/16 (56), 1/32 (76), 1/16 reversed, shown as REV (94) |
 
 STUTTER lengths follow Jan's tempo (trig 1 with SYNC EXT). It holds one hit until you go back to
 CLEAN. After CLEAN it needs a moment of new audio before it can grab again. A new length starts at
-the end of the current loop. The trig 4 repeat wins over STUTTER. Random picks a new crush
-character, a new reverse point and sometimes triplets.
+the end of the current loop. A repeat gate (trig 4) takes over the
+length and direction while it is high. A steady sound with no hits loops the newest audio.
+Random picks a new crush character, a reverse point from 80 to 94 % and sometimes triplets (a T
+after the length). Without PSRAM a length that does not fit the 0.52 s buffer is halved: below
+about 116 BPM, 1/4 plays as 1/8 although the screen still says 1/4.
 
 ## When FX is in the audio path
-Not until the page is first opened after power on. Then it stays, on every Jan's page, until
+Not until, after power on, the FX page is opened or a Morph FX fader is turned. Then it stays, on every Jan's page, until
 the app menu is opened; Quadrants then has the outputs again. While FX is in, you hear the
 input through FX, not Quadrants.
 
 FX settings are NOT saved yet: they reset at power off. Jan's save format is unchanged.
 
-Memory: without PSRAM, 0.75 s of echo and 0.52 s of repeat (about 157 KB of RAM2), taken the
-first time the page is opened and kept until power off. With PSRAM, 2 s each.
+Memory: without PSRAM, 0.75 s of echo and 0.52 s of repeat (about 155 KB of RAM2), taken the
+first time FX is used and kept until power off. With PSRAM, 2 s each. An echo note longer than
+the buffer is halved so it stays in time (without PSRAM: 1/4 at 80 BPM or slower).
 
 ## Changes to existing files
-- apps/JansFreakout.h: short hooks, all under JF_FX. apps/JF_Engine.h: BeatSeconds().
+- apps/JansFreakout.h: hooks and the Morph FX screen, all under JF_FX. apps/JF_Engine.h: BeatSeconds().
 - AudioIO.cpp/.h: output switch between Quadrants and FX (only with the flag).
 - platformio.ini: adds the flag.
+- util/util_settings.h: app settings tables stay in flash instead of RAM1 (all apps). This
+  brought T41_audio back over the 20,000 byte RAM1 floor.
 
 ## Status
-Computer tests pass (test/fx). Compiled with gcc 13 outside PlatformIO. NOT run on a module.
+Computer tests pass (test/fx). Compiled with gcc 13 outside PlatformIO. An earlier Morph FX
+(DARK / LIFT) has been heard on the module. The finer fader, the echo tick fix and Glitch FX have
+not.
 
 ## Test on the module
 1. Back up presets; keep your current firmware file.
@@ -89,9 +100,10 @@ Computer tests pass (test/fx). Compiled with gcc 13 outside PlatformIO. NOT run 
 10. Gates on triggers 3 and 4 work from the PLAY page.
 11. Screen says NO MEM? Note it and stop.
 12. PLAY, one click anticlockwise: Morph FX. Left of centre darkens, right thins the lows; no clicks.
-    Left press locks (knob does nothing), right press randomises, Y: clean, Y: back.
+    Left press locks (knob does nothing), right press randomises, right hold goes back,
+    Y: clean, Y: back.
 13. Sweep fast through CLEAN after a random press: no bang as the echo time changes.
 14. Open the app menu, go to Quadrants: its audio still works. Return to Jan's: FX is back.
-14. Morph FX, hold left: Glitch. Left crushes, right stutters on a drum loop, 1/4 to reverse.
-15. Leave DARK on, add STUTTER: both heard. Y: both clean; Y: both back. No bangs.
-16. Listen for dropouts with DARK, CRUSH and echo all at full.
+15. Hold left: Glitch FX. Left crushes; right stutters a drum loop, 1/4 to reversed.
+16. Leave DARK on and add STUTTER: both heard. Y: both clean; Y: both back. No bangs.
+17. Listen for dropouts with DARK, CRUSH and echo all at full.

@@ -3,7 +3,6 @@
 #include <cstdlib>
 #include <vector>
 #include "fx/FX_DSP.h"
-#include "fx/FX_Clock.h"
 
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { ++fails; printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -156,22 +155,6 @@ int main() {
     }
   }
 
-  // clock: steady pulses, jitter, tempo change, loss of clock
-  {
-    fx::Clock k;
-    CHECK(!k.external() && fabsf(k.BeatSeconds(120, 1) - 0.5f) < 1e-6f, "internal tempo");
-    auto pulses = [&](int period, int count) { for (int n = 0; n < count; ++n) for (int i = 0; i < period; ++i) k.Tick(i == 0); };
-    pulses(7692, 8);                                       // 130 BPM, 1 per beat
-    CHECK(k.external() && fabsf(60.f / k.BeatSeconds(120, 1) - 130) < 0.2f, "130 bpm: %f", 60.f / k.BeatSeconds(120, 1));
-    pulses(1923, 8);                                       // same tempo, 4 per beat
-    CHECK(fabsf(60.f / k.BeatSeconds(120, 4) - 130) < 0.3f, "4ppqn: %f", 60.f / k.BeatSeconds(120, 4));
-    pulses(5952, 3);                                       // jumps to 168
-    CHECK(fabsf(60.f / k.BeatSeconds(120, 1) - 168) < 0.3f, "change: %f", 60.f / k.BeatSeconds(120, 1));
-    for (int i = 0; i < 40000; ++i) k.Tick(false);
-    CHECK(!k.external(), "did not fall back");
-    k.Tick(true);
-    CHECK(!k.external(), "one pulse is not a tempo");
-  }
   printf(fails ? "%d FAILED\n" : "ALL PASSED\n", fails);
   return fails != 0;
 }

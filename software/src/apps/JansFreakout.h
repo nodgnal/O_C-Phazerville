@@ -35,6 +35,7 @@
 //
 // Inputs:  trigger 1 = external clock (when SYNC = EXT), trigger 2 = reset,
 //          CV 1-8 = modulation sources (see the CV page).
+//          FX build, once FX is in use: trigger 3 = throw, trigger 4 = repeat.
 // Outputs: 1-8 = lanes 1-8.
 //
 // Controls:
@@ -77,6 +78,10 @@
 // Seed bank: every lane keeps 4 seeds (A-D). BK picks one, CP copies the current seed to
 // another bank, BANK on the global page switches every lane at once. A switch lands on the
 // next bar's 1.
+// FX build (ENABLE_APP_FREAKOUT_FX, Teensy 4.1): an FX page after GLOBAL in the page list, and a
+// last PLAY setting, Morph FX, that plays effects on the whole mix. On Morph FX the right knob
+// turns the fader, right press = random, right hold = standard, left press = lock, left hold =
+// swap to Glitch FX, Y = clean / back. Controls of both are in fx/NOTES.md.
 
 #include "HSApplication.h"
 #include "JF_Engine.h"
@@ -739,7 +744,8 @@ private:
         if (len >= 0) gfxRect(mid, 22, len + 1, 4); else gfxRect(mid + len, 22, -len, 4);
         gfxPixel(mid, 21);
       }
-      // the selected lane is inverted; on PLAY whenever the right knob is on one lane (not ALL, G1, G2)
+      // the selected lane is inverted; on PLAY whenever the right knob is on one lane (not ALL, G1, G2,
+      // and not on Morph FX, which works on the whole mix)
       if (i == lane_sel && page != PAGE_CV && page != PAGE_GLOBAL && (page != PAGE_PLAY || (!PlayMulti() && !MorphPicked()))) gfxInvert(x + 1, 11, 14, 8);
     }
   }
@@ -1018,9 +1024,6 @@ private:
   // Left press: every target lane gets its own random value (Seed: a roll, which waits for the bar).
   // On one lane the new value always differs from the old, so a press always changes something.
   FLASHMEM void PlayRandom() {
-#ifdef JF_FX
-    if (play_set == PS_MORPH) return;
-#endif
     play_snap_ok = false;
     int8_t t[jf::kLanes]; const int n = PlayTargets(t);
     for (int k = 0; k < n; ++k) {
