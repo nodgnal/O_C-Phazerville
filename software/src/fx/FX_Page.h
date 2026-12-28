@@ -44,11 +44,10 @@ public:
 
   // ---- Morph FX (played from Jan's PLAY page) ----
   // One position: -100 full DARK, 0 clean, +100 full LIFT.
-  static constexpr int kMorphStep = 5;      // % per click, like the macros
   FLASHMEM void MorphTurn(int dir) {
     if (locked_) return;
     Enter();
-    morph_ = ClampI(morph_ + dir * kMorphStep, -100, 100);
+    morph_ = MorphStep(morph_, dir);
     morph_back_ = 0;
     params_.bypass = false;
     Apply();

@@ -58,9 +58,17 @@ struct Flavour {
 };
 static constexpr int kMorphFilter = 85;
 
-// Knob travel to effect, both in 0..100 (result in tenths of a percent): gentle for the first
-// 80 %, which covers 60 % of the change, then the last 20 % does the rest.
-inline int MorphCurve(int m) { return m <= 80 ? (m * 15) / 2 : 600 + (m - 80) * 20; }
+// Knob travel to effect, both in 0..100 (result in tenths of a percent): the first 40 % of the
+// fader covers 60 % of the change quickly, and the other 60 % of the fader spreads out the rest.
+inline int MorphCurve(int m) { return m <= 40 ? m * 15 : 600 + ((m - 40) * 20 + 1) / 3; }
+
+// One click of the fader: 5 % up to 40 %, then 2 % for the fine part, either side of CLEAN.
+inline int MorphStep(int pos, int dir) {
+  const bool outward = pos == 0 || (pos > 0) == (dir > 0);
+  const int m = pos < 0 ? -pos : pos;
+  const int step = (outward ? m >= 40 : m > 40) ? 2 : 5;
+  return ClampI(pos + (dir > 0 ? step : -step), -100, 100);
+}
 
 inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) {
   Params p = base;
@@ -73,6 +81,12 @@ inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) 
   p.filter = toward(base.filter, lift ? (base.filter > kMorphFilter ? base.filter : kMorphFilter)
                                       : (base.filter < -kMorphFilter ? base.filter : -kMorphFilter));
   p.reso = more(base.reso, fl.reso);
+  if (!lift && a > 600) {   // DARK: ease the resonance through the loud patch, back in full at 100 %
+    const int top = base.reso > fl.reso ? base.reso : fl.reso;
+    auto at = [&](int c) { return base.reso + ((top - base.reso) * c + 500) / 1000; };
+    const int lo = at(600), mid = ClampI(at(900) - 8, lo, top);
+    p.reso = a <= 900 ? lo + (mid - lo) * (a - 600) / 300 : mid + (top - mid) * (a - 900) / 100;
+  }
   p.send = more(base.send, fl.send);
   p.feedback = more(base.feedback, fl.feedback);
   if (!lift) p.drive = toward(base.drive, 100);

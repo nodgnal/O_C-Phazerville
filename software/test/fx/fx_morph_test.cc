@@ -71,10 +71,20 @@ int main() {
     printf("     %s end, %.0f Hz: peak %.3f, tail after 22 s %.5f\n", lift ? "LIFT" : "DARK", hz, peak, tail);
     Check(peak <= 1.f && tail < 0.01f, "loud on the resonance: stays in range and dies away");
   }
-  // the curve: never goes backwards, 80 % of the travel is 60 % of the change
-  bool rising = fx::MorphCurve(0) == 0 && fx::MorphCurve(80) == 600 && fx::MorphCurve(100) == 1000;
+  // the curve: never goes backwards, 40 % of the travel is 60 % of the change
+  bool rising = fx::MorphCurve(0) == 0 && fx::MorphCurve(40) == 600 && fx::MorphCurve(100) == 1000;
   for (int m = 1; m <= 100; ++m) rising = rising && fx::MorphCurve(m) > fx::MorphCurve(m - 1);
   Check(rising, "curve rises all the way");
+  int clicks = 0, back = 0, pos = 0;
+  while (pos < 100) { pos = fx::MorphStep(pos, 1); ++clicks; }
+  while (pos > 0) { pos = fx::MorphStep(pos, -1); ++back; }
+  while (pos > -100) pos = fx::MorphStep(pos, -1);
+  const bool bottom = pos == -100;
+  while (pos < 0) pos = fx::MorphStep(pos, 1);
+  Check(clicks == 38 && back == 38 && bottom && pos == 0, "38 clicks each way, lands on CLEAN and both ends");
+  bool climbs = true;
+  for (int m = 1, was = 0; m <= 100; ++m) { const int q = fx::Morph(d, -m).reso; climbs = climbs && q >= was; was = q; }
+  Check(climbs && fx::Morph(d, -85).reso == 64 && fx::Morph(d, -40).reso == 48, "DARK resonance eased, never falls");
   bool same = true, level = true;
   for (float v = -1.f; v <= 1.f; v += 0.001f) {
     same = same && fx::Dirt(v, 0.f) == v;

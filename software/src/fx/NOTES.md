@@ -29,7 +29,7 @@ Morph FX is the last setting on the left knob (one click anticlockwise from Seed
 
 | Control | Does |
 |---|---|
-| Right turn | Fader, 5 % a click: DARK 100 % (darkest) down to CLEAN, then LIFT up to 100 % |
+| Right turn | Fader, 5 % a click to 40 %, then 2 %: DARK 100 % (darkest) down to CLEAN, then LIFT up to 100 % |
 | Left press | Lock / unlock the fader (name inverted = locked) |
 | Right press | Random: new echo time, resonance, send and feedback for Morph. A * shows |
 | Right hold | Back to the standard Morph sound |
@@ -37,8 +37,9 @@ Morph FX is the last setting on the left knob (one click anticlockwise from Seed
 | Y hold | FREAKOUT, as before |
 
 DARK closes a low-pass and adds dirt; LIFT opens a high-pass. Both add resonance, echo send
-and feedback, starting from the FX page settings. The first 80 % of each side is gentle (60 %
-of the change); the last 20 % does the rest. CLEAN is exactly the FX page settings, random or
+and feedback, starting from the FX page settings. The first 40 % of each side covers 60 %
+of the change; the other 60 % of the fader is the fine part. DARK holds the resonance back a
+little around 85 % and gives it all at 100 %. CLEAN is exactly the FX page settings, random or
 not. Echoes already sounding ring out. Turning the fader puts FX in the audio path, the same
 as opening the FX page. Not saved.
 
