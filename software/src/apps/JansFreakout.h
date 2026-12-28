@@ -412,7 +412,7 @@ public:
   FLASHMEM void OnHoldL() {
 #ifdef JF_FX
     if (page == PAGE_FX) { fx_.HoldLeft(); return; }
-    if (page == PAGE_PLAY && play_set == PS_MORPH) return;
+    if (page == PAGE_PLAY && play_set == PS_MORPH) { fx_.MorphSwitch(); return; }
 #endif
     if (page == PAGE_LANE || (page == PAGE_PLAY && !PlayMulti())) engine.lane[lane_sel].mute ^= 1;
   }
@@ -1276,10 +1276,13 @@ private:
   }
 
 #ifdef JF_FX
-  // PLAY with Morph FX picked. Both sides use the whole bar, solid white: DARK starts full and
-  // shrinks away to the right as the number falls from 100 %; LIFT fills from the left.
+  // PLAY with Morph FX picked: two sets, MORPH (DARK / LIFT) and GLITCH (CRUSH / STUTTER), swapped
+  // by holding the left knob. Both sides use the whole bar, solid white: the left side starts full
+  // and shrinks away to the right as the number falls; the right side fills from the left. The thin
+  // line under the bar is the other set, when it is not clean.
   FLASHMEM void DrawMorph() const {
     const int m = fx_.morph();
+    const bool glitch = fx_.morph_set() != 0;
     if (engine.freakout_at && engine.ticks - engine.freakout_at < 13333) {   // hold Y still works here
       gfxPrint(37, 37, "FREAKOUT!"); gfxInvert(30, 33, 68, 15);
     } else {
@@ -1288,13 +1291,23 @@ private:
       if (m < 0 && w) gfxRect(125 - w, 36, w, 9);
       if (m > 0 && w) gfxRect(3, 36, w, 9);
     }
-    gfxPrint(2, 55, "Morph FX");
-    if (fx_.locked()) gfxInvert(0, 54, 51, 9); else gfxFrame(0, 53, 52, 11);   // inverted = locked
-    if (fx_.random_on()) gfxPrint(58, 55, "*");
+    const int o = fx_.morph_other(), ow = abs(o) * 122 / 100;
+    if (ow) gfxRect(o < 0 ? 125 - ow : 3, 50, ow, 2);
+    const int name_w = glitch ? 36 : 48;
+    gfxPrint(2, 55, glitch ? "Glitch" : "Morph FX");
+    if (fx_.locked()) gfxInvert(0, 54, name_w + 3, 9); else gfxFrame(0, 53, name_w + 4, 11);   // inverted = locked
+    if (fx_.random_on()) gfxPrint(name_w + 8, 55, "*");
     ValText v;
-    if (m < 0) { v.Add("DARK "); v.Add(-m); v.Add("%"); }
-    else if (m > 0) { v.Add("LIFT "); v.Add(m); v.Add("%"); }
-    else v.Add("CLEAN");
+    if (m == 0) v.Add("CLEAN");
+    else if (!glitch) { v.Add(m < 0 ? "DARK " : "LIFT "); v.Add(abs(m)); v.Add("%"); }
+    else if (m < 0) { v.Add("CRUSH "); v.Add(-m); v.Add("%"); }
+    else {
+      static const char *const kZone[6] = { "", "1/4", "1/8", "1/16", "1/32", "REV" };
+      const int z = fx_.stutter_zone();
+      v.Add(kZone[z]);
+      if (fx_.stutter_triplet() && z < 5) v.Add("T");
+      v.Add(" "); v.Add(m); v.Add("%");
+    }
     gfxPrint(126 - v.n * 6, 55, v.b);
   }
 #endif

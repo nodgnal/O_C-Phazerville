@@ -43,6 +43,21 @@ little around 85 % and gives it all at 100 %. CLEAN is exactly the FX page setti
 not. Echoes already sounding ring out. Turning the fader puts FX in the audio path, the same
 as opening the FX page. Not saved.
 
+## GLITCH, the second Morph set
+Hold the left knob on Morph FX to swap between MORPH and GLITCH. Both keep their positions and
+stack. Turn, lock, random and right hold work on the set showing; Y drops and restores both.
+The thin line under the bar is the other set.
+
+| Right turn | Does |
+|---|---|
+| Left of CLEAN: CRUSH | Fewer samples and bits, then a resonant squelch that opens on each hit |
+| Right of CLEAN: STUTTER | Loops the last drum hit: 1/4 (from 5 %), 1/8 (30), 1/16 (56), 1/32 (76), reverse (94) |
+
+STUTTER lengths follow Jan's tempo (trig 1 with SYNC EXT). It holds one hit until you go back to
+CLEAN. After CLEAN it needs a moment of new audio before it can grab again. A new length starts at
+the end of the current loop. The trig 4 repeat wins over STUTTER. Random picks a new crush
+character, a new reverse point and sometimes triplets.
+
 ## When FX is in the audio path
 Not until the page is first opened after power on. Then it stays, on every Jan's page, until
 the app menu is opened; Quadrants then has the outputs again. While FX is in, you hear the
@@ -50,7 +65,7 @@ input through FX, not Quadrants.
 
 FX settings are NOT saved yet: they reset at power off. Jan's save format is unchanged.
 
-Memory: without PSRAM, 0.75 s of echo and 0.5 s of repeat (about 154 KB of RAM2), taken the
+Memory: without PSRAM, 0.75 s of echo and 0.52 s of repeat (about 157 KB of RAM2), taken the
 first time the page is opened and kept until power off. With PSRAM, 2 s each.
 
 ## Changes to existing files
@@ -77,3 +92,6 @@ Computer tests pass (test/fx). Compiled with gcc 13 outside PlatformIO. NOT run 
     Left press locks (knob does nothing), right press randomises, Y: clean, Y: back.
 13. Sweep fast through CLEAN after a random press: no bang as the echo time changes.
 14. Open the app menu, go to Quadrants: its audio still works. Return to Jan's: FX is back.
+14. Morph FX, hold left: Glitch. Left crushes, right stutters on a drum loop, 1/4 to reverse.
+15. Leave DARK on, add STUTTER: both heard. Y: both clean; Y: both back. No bangs.
+16. Listen for dropouts with DARK, CRUSH and echo all at full.

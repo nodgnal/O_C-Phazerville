@@ -76,7 +76,7 @@ private:
     tried_ = true;
     const float sr = AUDIO_SAMPLE_RATE_EXACT;
     const int echo_len = (int)(sr * (external_psram_size ? 2.0f : 0.75f));
-    const int rep_frames = (int)(sr * (external_psram_size ? 2.0f : 0.5f));
+    const int rep_frames = (int)(sr * (external_psram_size ? 2.0f : 0.52f));
     echo_ = static_cast<int16_t *>(extmem_malloc(echo_len * sizeof(int16_t)));
     rep_ = static_cast<int16_t *>(extmem_malloc(rep_frames * 2 * sizeof(int16_t)));
     core.SetBuffers(echo_, echo_len, rep_, rep_frames);

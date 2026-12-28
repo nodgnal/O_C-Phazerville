@@ -43,29 +43,49 @@ public:
   }
 
   // ---- Morph FX (played from Jan's PLAY page) ----
-  // One position: -100 full DARK, 0 clean, +100 full LIFT.
+  // Two sets that stack, each one position -100..+100 with 0 = clean:
+  // MORPH (DARK / LIFT) and GLITCH (CRUSH / STUTTER). The controls work on the set showing.
+  static constexpr int kSets = 2;
   FLASHMEM void MorphTurn(int dir) {
-    if (locked_) return;
+    if (locked_[set_]) return;
     Enter();
-    morph_ = MorphStep(morph_, dir);
-    morph_back_ = 0;
+    pos_[set_] = MorphStep(pos_[set_], dir);
+    back_[0] = back_[1] = 0;
     params_.bypass = false;
     Apply();
   }
-  // Y: snap to clean; again: jump back to where it was. Works when locked too.
+  // Y: snap both sets to clean; again: jump back to where they were. Works when locked too.
   // Echoes already sounding ring out.
   FLASHMEM void MorphDrop() {
-    if (morph_) { morph_back_ = morph_; morph_ = 0; }
-    else if (morph_back_) { Enter(); morph_ = morph_back_; morph_back_ = 0; }
+    const bool drop = pos_[0] || pos_[1];
+    if (!drop && !back_[0] && !back_[1]) return;
+    if (!drop) Enter();
+    for (int i = 0; i < kSets; ++i) {
+      if (drop) { back_[i] = pos_[i]; pos_[i] = 0; }
+      else { pos_[i] = back_[i]; back_[i] = 0; }
+    }
     params_.bypass = false;
     Apply();
   }
-  FLASHMEM void MorphLock() { locked_ = !locked_; }          // stops the knob only
-  FLASHMEM void MorphRandom(uint32_t seed) { flavour_ = RandomFlavour(seed); random_ = true; Apply(); }
-  FLASHMEM void MorphPlain() { flavour_ = Flavour(); random_ = false; Apply(); }
-  int morph() const { return morph_; }
-  bool locked() const { return locked_; }
-  bool random_on() const { return random_; }
+  FLASHMEM void MorphSwitch() { set_ ^= 1; }                  // shows the other set; no sound change
+  FLASHMEM void MorphLock() { locked_[set_] = !locked_[set_]; }   // stops the knob only
+  FLASHMEM void MorphRandom(uint32_t seed) {
+    if (set_) grit_ = RandomGrit(seed); else flavour_ = RandomFlavour(seed);
+    random_[set_] = true;
+    Apply();
+  }
+  FLASHMEM void MorphPlain() {
+    if (set_) grit_ = Grit(); else flavour_ = Flavour();
+    random_[set_] = false;
+    Apply();
+  }
+  int morph_set() const { return set_; }
+  int morph() const { return pos_[set_]; }
+  int morph_other() const { return pos_[set_ ^ 1]; }
+  int stutter_zone() const { return StutterZone(pos_[1], grit_); }
+  bool stutter_triplet() const { return grit_.triplet; }
+  bool locked() const { return locked_[set_]; }
+  bool random_on() const { return random_[set_]; }
 
   // ---- called every app tick ----
   void Tick(bool throwing, bool repeating, float beat_s) {
@@ -148,7 +168,7 @@ public:
     if (repeating_) return "REPEAT";
     if (throwing_) return "THROW";
     if (params_.bypass) return "DRY";
-    return morph_ ? "MORPH" : "FX";
+    return pos_[1] ? "GLITCH" : (pos_[0] ? "MORPH" : "FX");
   }
 
   // Everything below the header.
@@ -193,7 +213,7 @@ public:
 
 private:
   void Apply() const {
-    if (AudioFx *f = OC::AudioIO::Fx()) f->SetParams(Morph(params_, morph_, flavour_));
+    if (AudioFx *f = OC::AudioIO::Fx()) f->SetParams(Glitch(Morph(params_, pos_[0], flavour_), pos_[1], grit_));
   }
   // -48 dB..0 dB across the bar, so quiet signals still show
   static int BarWidth(float peak, int full) {
@@ -208,9 +228,10 @@ private:
   float in_show_ = 0.f, out_show_ = 0.f;
   uint32_t meter_ms_ = 0, clip_ms_ = 0;
   bool clip_show_ = false, used_ = false;
-  int morph_ = 0, morph_back_ = 0;
-  bool locked_ = false, random_ = false, selected_ = false;
+  int set_ = 0, pos_[kSets] = {0, 0}, back_[kSets] = {0, 0};
+  bool locked_[kSets] = {false, false}, random_[kSets] = {false, false}, selected_ = false;
   Flavour flavour_;
+  Grit grit_;
   volatile bool throwing_ = false, repeating_ = false;
 };
 

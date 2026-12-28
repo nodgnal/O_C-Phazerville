@@ -25,6 +25,13 @@ struct Params {
   bool reverse = false;
   bool bypass = false;
   int drive = 0;                            // dirt, 0..100. Only Morph sets it
+  // Glitch set (only Glitch() sets these)
+  int crush = 0;                            // 0..1000, 0 = off
+  int crush_rate = 16;                      // at full: hold each sample this long
+  int crush_bits = 5;                       // at full: this many bits
+  int crush_reso = 75;                      // squelch resonance at full
+  float stutter = 0.f;                      // loop length in beats, 0 = off
+  bool stutter_rev = false;
 };
 
 // What changes from moment to moment: gates and tempo.
@@ -44,6 +51,11 @@ inline void Clamp(Params &p) {
   p.feedback = ClampI(p.feedback, 0, 95);
   p.send = ClampI(p.send, 0, 100);
   p.drive = ClampI(p.drive, 0, 100);
+  p.crush = ClampI(p.crush, 0, 1000);
+  p.crush_rate = ClampI(p.crush_rate, 1, 32);
+  p.crush_bits = ClampI(p.crush_bits, 3, 16);
+  p.crush_reso = ClampI(p.crush_reso, 0, 90);
+  if (!(p.stutter > 0.f)) p.stutter = 0.f;
   p.echo_level = ClampI(p.echo_level, 0, 100);
   p.repeat_div = ClampI(p.repeat_div, 0, kRepeatDivs - 1);
 }
@@ -92,6 +104,52 @@ inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) 
   if (!lift) p.drive = toward(base.drive, 100);
   if (fl.echo_div >= 0) p.echo_div = fl.echo_div;
   return p;
+}
+
+// Glitch: the second set of Morph positions, stacked on top of the first. Below 0 is CRUSH
+// (fewer samples and bits, then a resonant squelch that opens on each hit), above 0 is STUTTER
+// (loops the last drum hit: 1/4, 1/8, 1/16, 1/32 of a bar's notes, then 1/16 reversed).
+struct Grit {
+  int rate = 16, bits = 5, reso = 75;
+  int rev_from = 94;                        // STUTTER flips to reverse from here
+  bool triplet = false;
+};
+
+// 0 none, 1 = 1/4, 2 = 1/8, 3 = 1/16, 4 = 1/32, 5 = reversed
+inline int StutterZone(int m, const Grit &g = Grit()) {
+  if (m <= 0) return 0;
+  if (m >= g.rev_from) return 5;
+  return m < 30 ? 1 : (m < 56 ? 2 : (m < 76 ? 3 : 4));
+}
+
+inline Params Glitch(Params p, int pos, const Grit &g = Grit()) {
+  const int m = ClampI(pos < 0 ? -pos : pos, 0, 100);
+  if (m == 0) return p;
+  if (pos < 0) {
+    p.crush = MorphCurve(m);
+    p.crush_rate = g.rate; p.crush_bits = g.bits; p.crush_reso = g.reso;
+  } else {
+    static const float kBeats[6] = { 0.f, 1.f, 0.5f, 0.25f, 0.125f, 0.25f };
+    const int z = StutterZone(m, g);
+    p.stutter = kBeats[z] * (g.triplet ? 2.f / 3.f : 1.f);
+    p.stutter_rev = z == 5;
+  }
+  return p;
+}
+
+inline Grit RandomGrit(uint32_t seed) {
+  uint32_t x = seed * 2654435761u + 7u;
+  auto pick = [&x](int lo, int hi) {
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return lo + (int)((x >> 8) % (uint32_t)(hi - lo + 1));
+  };
+  Grit g;
+  g.rate = pick(8, 24);
+  g.bits = pick(4, 8);
+  g.reso = pick(50, 85);
+  g.rev_from = pick(40, 47) * 2;
+  g.triplet = pick(0, 2) == 0;
+  return g;
 }
 
 // Soft drive. g = 0 is exactly the input; a half-scale peak stays at half scale at any g.
@@ -167,7 +225,8 @@ public:
   // Only call while audio is not being processed.
   void Reset() {
     for (int c = 0; c < 2; ++c) ic1_[c] = ic2_[c] = 0.f;
-    k_ = 0.f; r_ = 0.f; drive_ = 0.f; level_ = 1.f; wet_ = 0.f; on_ = 1.f; highpass_ = false;
+    k_ = 0.f; r_ = 0.f; drive_ = 0.f; crush_ = 0.f; env_ = 0.f; since_hit_ = kNoHit; anchored_ = false; lock_ = -1;
+    ResetCrush(); level_ = 1.f; wet_ = 0.f; on_ = 1.f; highpass_ = false;
     send_ = 0.f; elevel_ = 0.f; fb_ = 0.f; knee_ = 0.f; delay_ = 0.f; hp_ = lp_ = 0.f;
     echo_w_ = rep_w_ = 0; filled_ = 0; rep_mix_ = 0.f; looping_ = false;
     if (echo_) memset(echo_, 0, echo_len_ * sizeof(int16_t));
@@ -190,7 +249,14 @@ public:
     if (echo_) delay_t = (float)FitSamples(live.beat_s * kEchoBeats[p.echo_div], sr_, echo_len_ - 4);
     if (delay_ == 0.f) delay_ = delay_t;
 
-    const int rep_want = rep_ ? FitSamples(live.beat_s * kRepeatBeats[p.repeat_div], sr_, rep_frames_) : 0;
+    // the repeat gate wins over STUTTER
+    const bool stutter = !live.repeating && p.stutter > 0.f;
+    const bool want_loop = live.repeating || stutter;
+    const float beats = stutter ? p.stutter : kRepeatBeats[p.repeat_div];
+    const bool rev = stutter ? p.stutter_rev : p.reverse;
+    const int rep_want = rep_ ? FitSamples(live.beat_s * beats, sr_, rep_frames_) : 0;
+    const float env_fall = 1.f - 1.f / (0.030f * sr_);
+    const int hit_gap = (int)(0.050f * sr_);
 
     for (int start = 0; start < n; start += kChunk) {
       const int len = (n - start) < kChunk ? (n - start) : kChunk;
@@ -221,14 +287,43 @@ public:
       if (wet_t > 1.f) wet_t = 1.f;
       const float wet_step = (wet_t - wet_) / (float)len;
 
-      // start a repeat once enough audio has been recorded
-      if (rep_ && live.repeating && !looping_ && rep_mix_ == 0.f && filled_ >= rep_want) {
-        looping_ = true;
-        loop_end_ = rep_w_;
-        loop_len_ = rep_want;
-        loop_max_ = filled_;
-        loop_pos_ = 0;
-        loop_rev_ = p.reverse;
+      // ---- crush settings for this chunk ----
+      crush_ += (p.crush * 0.001f - crush_) * chunk_smooth;
+      if (p.crush == 0 && crush_ < 0.002f && crush_ != 0.f) { crush_ = 0.f; ResetCrush(); }
+      float hold_step = 1.f, bit_step = 0.f, c1 = 0.f, c2 = 0.f, c3 = 0.f, cd = 1.f, cmix = 0.f;
+      if (crush_ > 0.f) {
+        const float a = crush_;
+        hold_step = 1.f / (1.f + (p.crush_rate - 1) * a * a);
+        bit_step = powf(2.f, 1.f - (16.f - (16 - p.crush_bits) * a));
+        const float top = a > 0.5f ? (a - 0.5f) * 2.f : 0.f;       // squelch over the upper half
+        float cf = 18000.f * powf(700.f / 18000.f, a * a) * (1.f + 3.f * top * (env_ > 1.f ? 1.f : env_));
+        if (cf > 0.4f * sr_) cf = 0.4f * sr_;
+        const float cg = tanf(3.14159265f * cf / sr_);
+        cd = 1.f / (0.707f * powf(8.f / 0.707f, p.crush_reso * 0.01f * top));
+        c1 = 1.f / (1.f + cg * (cg + cd));
+        c2 = cg * c1;
+        c3 = cg * c2;
+        cmix = a * 20.f > 1.f ? 1.f : a * 20.f;                    // fades in over the first clicks
+      }
+
+      // start a repeat once enough audio has been recorded. STUTTER holds on to the last drum
+      // hit, so later hits don't move it, and starts as soon as there is one loop's worth after
+      // it; with no recent hit it takes the newest audio.
+      beat_len_ = rep_ ? FitSamples(live.beat_s, sr_, rep_frames_) : 0;
+      if (!stutter) lock_ = -1;
+      if (rep_ && want_loop && !looping_ && rep_mix_ == 0.f) {
+        if (stutter && lock_ < 0 && since_hit_ + kPreHit <= filled_) lock_ = since_hit_ + kPreHit;
+        if (lock_ >= 0 ? lock_ >= rep_want : filled_ >= rep_want) {
+          looping_ = true;
+          anchored_ = lock_ >= 0;
+          loop_end_ = rep_w_;
+          loop_len_ = rep_want;
+          loop_max_ = anchored_ ? lock_ : filled_;
+          loop_start_ = rep_w_ - loop_max_;
+          if (loop_start_ < 0) loop_start_ += rep_frames_;
+          loop_pos_ = 0;
+          loop_rev_ = rev;
+        }
       }
 
       for (int i = start; i < start + len; ++i) {
@@ -242,33 +337,49 @@ public:
         const float raw[2] = { l[i], p.mono ? l[i] : r[i] };
         float x[2] = { raw[0], raw[1] };
 
+        // ---- hit finder (for STUTTER and the squelch) ----
+        {
+          const float al = fabsf(raw[0]), ar = fabsf(raw[1]);
+          const float v = al > ar ? al : ar;
+          if (rep_ && !looping_) {
+            if (since_hit_ < kNoHit) ++since_hit_;
+            if (v > env_ * 2.f + 0.1f && since_hit_ > hit_gap) since_hit_ = 0;
+          }
+          env_ = v > env_ ? v : env_ * env_fall;
+        }
+
         // ---- break repeat ----
         if (looping_) {
-          const bool hold = live.repeating;
+          const bool hold = want_loop;
           rep_mix_ += hold ? fast_ : -fast_;
           if (rep_mix_ > 1.f) rep_mix_ = 1.f;
-          if (rep_mix_ <= 0.f) { rep_mix_ = 0.f; looping_ = false; filled_ = 0; }
+          if (rep_mix_ <= 0.f) { rep_mix_ = 0.f; looping_ = false; filled_ = 0; since_hit_ = kNoHit; lock_ = -1; }
           if (looping_) {
             int edge = loop_pos_ < loop_len_ - 1 - loop_pos_ ? loop_pos_ : loop_len_ - 1 - loop_pos_;
             const int fade = loop_len_ / 4 < 64 ? loop_len_ / 4 : 64;
             const float gain = edge >= fade ? 1.f : (float)edge / (float)fade;
             const int at = loop_rev_ ? loop_len_ - 1 - loop_pos_ : loop_pos_;
-            int idx = loop_end_ - loop_len_ + at;
+            // a hit loop counts from the hit, the others back from the newest audio
+            int idx = anchored_ ? loop_start_ + at : loop_end_ - loop_len_ + at;
             if (idx < 0) idx += rep_frames_;
+            if (idx >= rep_frames_) idx -= rep_frames_;
             for (int c = 0; c < 2; ++c) {
               const float s = Unpack16(rep_[2 * idx + c]) * gain;
               x[c] += (s - x[c]) * rep_mix_;
             }
             if (++loop_pos_ >= loop_len_) {        // new length or direction only at the seam
               loop_pos_ = 0;
-              loop_rev_ = p.reverse;
+              loop_rev_ = rev;
               int want = rep_want;
               while (want > loop_max_ && want > 32) want /= 2;
               loop_len_ = want;
             }
           }
         }
-        if (rep_ && !looping_) {
+        // a hit loop keeps recording up to one beat past its hit, so longer lengths stay open
+        if (rep_ && (!looping_ || (anchored_ && loop_max_ < beat_len_))) {
+          if (looping_) ++loop_max_;
+          else if (lock_ >= 0) ++lock_;
           rep_[2 * rep_w_] = Pack16(raw[0]);
           rep_[2 * rep_w_ + 1] = Pack16(raw[1]);
           if (++rep_w_ >= rep_frames_) rep_w_ = 0;
@@ -292,6 +403,22 @@ public:
         // ---- dirt (after the filter, so the filter cannot strip it off again) ----
         if (grit > 0.f)
           for (int c = 0; c < 2; ++c) y[c] = Dirt(y[c], grit);
+
+        // ---- crush and squelch ----
+        if (crush_ > 0.f) {
+          phase_ += hold_step;
+          const bool take = phase_ >= 1.f;
+          if (take) phase_ -= 1.f;
+          for (int c = 0; c < 2; ++c) {
+            if (take) held_[c] = bit_step * floorf(y[c] / bit_step + 0.5f);
+            const float v3 = held_[c] - cr2_[c];
+            const float v1 = c1 * cr1_[c] + c2 * v3;
+            const float v2 = cr2_[c] + c2 * cr1_[c] + c3 * v3;
+            cr1_[c] = 2.f * v1 - cr1_[c];
+            cr2_[c] = 2.f * v2 - cr2_[c];
+            y[c] += (SoftKnee(v2) - y[c]) * cmix;
+          }
+        }
 
         // ---- dub echo (mono, added to both sides) ----
         if (echo_) {
@@ -341,6 +468,8 @@ public:
       for (int c = 0; c < 2; ++c)
         if (!isfinite(ic1_[c]) || !isfinite(ic2_[c])) ic1_[c] = ic2_[c] = 0.f;
       if (!isfinite(hp_) || !isfinite(lp_)) hp_ = lp_ = 0.f;
+      for (int c = 0; c < 2; ++c)
+        if (!isfinite(cr1_[c]) || !isfinite(cr2_[c])) ResetCrush();
     }
   }
 
@@ -349,8 +478,15 @@ public:
   volatile bool clipped = false;
   void ClearMeters() { in_peak = 0.f; out_peak = 0.f; }
   bool looping() const { return looping_; }
+  int loop_length() const { return loop_len_; }
 
 private:
+  static constexpr int kNoHit = 1 << 28;
+  static constexpr int kPreHit = 64;         // keep the front of the hit
+  void ResetCrush() {
+    phase_ = 1.f;
+    for (int c = 0; c < 2; ++c) held_[c] = cr1_[c] = cr2_[c] = 0.f;
+  }
   void Glide(float &v, float target) const {
     v += (target - v) * smooth_;
     if (fabsf(target - v) < 0.0005f) v = target;
@@ -362,6 +498,11 @@ private:
   float k_ = 0.f, r_ = 0.f, level_ = 1.f, wet_ = 0.f, on_ = 1.f;
   bool highpass_ = false;
   float drive_ = 0.f;
+  float crush_ = 0.f, phase_ = 1.f, held_[2] = {0, 0}, cr1_[2] = {0, 0}, cr2_[2] = {0, 0};
+  float env_ = 0.f;
+  int since_hit_ = kNoHit;
+  bool anchored_ = false;
+  int lock_ = -1, loop_start_ = 0, beat_len_ = 0;
 
   int16_t *echo_ = nullptr, *rep_ = nullptr;
   int echo_len_ = 0, rep_frames_ = 0, echo_w_ = 0, rep_w_ = 0;
