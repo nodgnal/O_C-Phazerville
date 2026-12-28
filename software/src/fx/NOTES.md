@@ -33,6 +33,7 @@ Morph FX is the last setting on the left knob (one click anticlockwise from Seed
 | Control | Does |
 |---|---|
 | Right turn | Fader, 5 % a click to 40 %, then 2 %: DARK 100 % (darkest) down to CLEAN, then LIFT up to 100 % |
+| Left hold | Swap between Morph FX and Glitch FX |
 | Left press | Lock / unlock the fader (name inverted = locked) |
 | Right press | Random: new echo time, resonance, send and feedback for Morph. A * shows |
 | Right hold | Back to the standard Morph sound |
@@ -46,7 +47,7 @@ so silence stays silent) with some drive, and from 80 % the last drum hit rolls:
 at 90 %, 1/32 at 98 %. STUTTER overrides the roll. Both sides add resonance, echo send and
 feedback, starting from the FX page settings. The first 40 % of each side covers 60 % of the
 change; the other 60 % of the fader is the fine part. DARK holds the resonance back a little
-around 85 % and gives it all at 100 %. Random also changes the echo time. CLEAN is exactly the FX page settings, random or
+around 85 % and gives it all at 100 %. CLEAN is exactly the FX page settings, random or
 not. Echoes already sounding ring out. Not saved.
 
 ## GLITCH, the second Morph set
@@ -88,27 +89,30 @@ the buffer is halved so it stays in time (without PSRAM: 1/4 at 80 BPM or slower
   brought T41_audio back over the 20,000 byte RAM1 floor.
 
 ## Status
-Computer tests pass (test/fx). Compiled with gcc 13 outside PlatformIO. An earlier Morph FX
-(DARK / LIFT) has been heard on the module. The finer fader, the echo tick fix and Glitch FX have
-not.
+Computer tests pass (test/fx). Both audio builds compile and link with gcc 13 outside PlatformIO;
+MTP is only built on the user's PC. The FX page with the MONO L start-up has been built there
+(RAM1 check cleared) and run on the module. Not yet heard on the module: the eight STUTTER steps,
+the new DARK and LIFT, and this tidy-up (which leaves the sound bit for bit the same).
 
 ## Test on the module
 1. Back up presets; keep your current firmware file.
 2. Build as usual and note RAM1 free and spare fast memory for each image.
-3. Jan's runs as before; page squares show one more page.
-4. Press A from PLAY, patch audio in: filter OFF, Level 100, Send 0 sounds like a direct patch.
-5. Press Z: lanes run while you stay on FX, and audio is unaffected.
-6. Sweep the filter and use dry compare: no clicks or bangs.
-7. Hold Y on a snare: it echoes in time. Change BPM on GLOBAL: the echo follows.
-8. Hold X: the break loops in time. Release: straight back to live. X lanes are not dropped.
-9. External clock on trigger 1: echo follows it.
-10. Gates on triggers 3 and 4 work from the PLAY page.
-11. Screen says NO MEM? Note it and stop.
-12. PLAY, one click anticlockwise: Morph FX. Left of centre darkens, right thins the lows; no clicks.
-    Left press locks (knob does nothing), right press randomises, right hold goes back,
-    Y: clean, Y: back.
-13. Sweep fast through CLEAN after a random press: no bang as the echo time changes.
-14. Open the app menu, go to Quadrants: its audio still works. Return to Jan's: FX is back.
-15. Hold left: Glitch FX. Left crushes; right stutters a drum loop, 1/4 to reversed.
-16. Leave DARK on and add STUTTER: both heard. Y: both clean; Y: both back. No bangs.
-17. Listen for dropouts with DARK, CRUSH and echo all at full.
+3. From power on, mono into the left input is heard on both outputs while Morph FX is CLEAN.
+4. Jan's runs as before; page squares show one more page.
+5. Press A from PLAY: filter OFF, Level 100, Send 0 sounds like a direct patch.
+6. Press Z: lanes run while you stay on FX, and audio is unaffected.
+7. Sweep the filter and use dry compare: no clicks or bangs.
+8. Hold Y on a snare: it echoes in time. Change BPM on GLOBAL: the echo follows.
+9. Hold X: the break loops in time. Release: straight back to live. X lanes are not dropped.
+10. External clock on trigger 1: echo follows it.
+11. Gates on triggers 3 and 4 work from the PLAY page.
+12. Screen says NO MEM? Note it and stop.
+13. PLAY, one click anticlockwise: Morph FX. DARK gets deep and heavy. LIFT thins up to 70 %, then
+    noise, then the roll from 80 %. Left press locks, right press randomises, right hold goes
+    back, Y: clean, Y: back.
+14. Compare the loudness of DARK 100 %, CLEAN and LIFT 100 %; watch for CLP.
+15. Sweep fast through CLEAN after a random press: no bang as the echo time changes.
+16. Open the app menu, go to Quadrants: its audio still works. Return to Jan's: FX is back.
+17. Hold left: Glitch FX. Left crushes; right steps the stutter 1/4 to 1/32, then in reverse.
+18. Leave DARK on and add STUTTER: both heard. Y: both clean; Y: both back. No bangs.
+19. Listen for dropouts with DARK, CRUSH and echo all at full.

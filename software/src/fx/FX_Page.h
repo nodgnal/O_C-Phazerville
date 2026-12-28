@@ -20,14 +20,6 @@ public:
   static constexpr int kRows = 4;
 
   // ---- app and page changes ----
-  FLASHMEM void Enter() {
-    if (!used_) {
-      OC::AudioIO::OutputStream();          // make sure the audio path exists
-      used_ = true;
-      Apply();
-      OC::AudioIO::SelectFx(true);
-    }
-  }
   FLASHMEM void Leave() {                   // never leave "dry compare" on behind your back
     selected_ = false;                      // and come back browsing
     params_.bypass = false;
@@ -35,10 +27,10 @@ public:
   }
   FLASHMEM void Suspend() {
     selected_ = false;
-    if (used_) OC::AudioIO::SelectFx(false);
+    OC::AudioIO::SelectFx(false);
   }
   FLASHMEM void Resume() {                  // Jan's opened: FX joins the audio path, clean until played
-    if (!used_) { Enter(); return; }
+    OC::AudioIO::OutputStream();            // makes sure the audio path exists
     Apply();
     OC::AudioIO::SelectFx(true);
   }
@@ -49,7 +41,6 @@ public:
   static constexpr int kSets = 2;
   FLASHMEM void MorphTurn(int dir) {
     if (locked_[set_]) return;
-    Enter();
     pos_[set_] = set_ ? GlitchStep(pos_[set_], dir) : MorphStep(pos_[set_], dir);
     back_[0] = back_[1] = 0;
     params_.bypass = false;
@@ -60,7 +51,6 @@ public:
   FLASHMEM void MorphDrop() {
     const bool drop = pos_[0] || pos_[1];
     if (!drop && !back_[0] && !back_[1]) return;
-    if (!drop) Enter();
     for (int i = 0; i < kSets; ++i) {
       if (drop) { back_[i] = pos_[i]; pos_[i] = 0; }
       else { pos_[i] = back_[i]; back_[i] = 0; }
@@ -90,7 +80,6 @@ public:
 
   // ---- called every app tick ----
   void Tick(bool throwing, bool repeating, float beat_s) {
-    if (!used_) return;
     throwing_ = throwing;
     repeating_ = repeating;
     if (AudioFx *f = OC::AudioIO::Fx()) f->SetLive(throwing, repeating, beat_s);
@@ -100,7 +89,7 @@ public:
   void Poll() {
     AudioFx *f = OC::AudioIO::Fx();
     const uint32_t now = millis();
-    if (!used_ || !f || now - meter_ms_ < 40) return;
+    if (!f || now - meter_ms_ < 40) return;
     meter_ms_ = now;
     const float in = f->core.in_peak, out = f->core.out_peak;
     f->core.ClearMeters();
@@ -227,7 +216,7 @@ private:
   int cursor_ = ITEM_FILTER, top_ = 0;
   float in_show_ = 0.f, out_show_ = 0.f;
   uint32_t meter_ms_ = 0, clip_ms_ = 0;
-  bool clip_show_ = false, used_ = false;
+  bool clip_show_ = false;
   int set_ = 0, pos_[kSets] = {0, 0}, back_[kSets] = {0, 0};
   bool locked_[kSets] = {false, false}, random_[kSets] = {false, false}, selected_ = false;
   Flavour flavour_;

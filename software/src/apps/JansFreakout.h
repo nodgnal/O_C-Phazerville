@@ -356,7 +356,7 @@ public:
     seed_digit = -1;                                      // cancels typing a seed
     isEditing = false;
 #ifdef JF_FX
-    if (st == ST_FX) { page = PAGE_FX; fx_.Enter(); return; }
+    if (st == ST_FX) { page = PAGE_FX; return; }
     if (page == PAGE_FX) fx_.Leave();
 #endif
     switch (st) {
@@ -1280,9 +1280,9 @@ private:
 
 #ifdef JF_FX
   // PLAY with Morph FX picked: two sets, MORPH (DARK / LIFT) and GLITCH (CRUSH / STUTTER), swapped
-  // by holding the left knob. Both sides use the whole bar, solid white: the left side starts full
-  // and shrinks away to the right as the number falls; the right side fills from the left. The thin
-  // line under the bar is the other set, when it is not clean.
+  // by holding the left knob. Each side uses the whole bar: the left side starts full and shrinks
+  // away to the right as the number falls; the right side fills from the left. STUTTER has a centre
+  // line and is outlined past it. The thin line under the bar is the other set, when it is not clean.
   FLASHMEM void DrawMorph() const {
     const int m = fx_.morph();
     const bool glitch = fx_.morph_set() != 0;
@@ -1310,7 +1310,7 @@ private:
     else if (!glitch) { v.Add(m < 0 ? "DARK " : "LIFT "); v.Add(abs(m)); v.Add("%"); }
     else if (m < 0) { v.Add("CRUSH "); v.Add(-m); v.Add("%"); }
     else {
-      static const char *const kZone[9] = { "", "1/4", "1/8", "1/16", "1/32", "R1/32", "R1/16", "R1/8", "R1/4" };
+      static const char *const kZone[fx::kStutterSteps + 1] = { "", "1/4", "1/8", "1/16", "1/32", "R1/32", "R1/16", "R1/8", "R1/4" };
       const int z = fx_.stutter_zone();
       v.Add(kZone[z]);
       if (fx_.stutter_triplet()) v.Add("T");

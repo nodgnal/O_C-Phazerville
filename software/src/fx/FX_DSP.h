@@ -171,12 +171,17 @@ inline Params Glitch(Params p, int pos, const Grit &g = Grit()) {
   return p;
 }
 
-inline Grit RandomGrit(uint32_t seed) {
-  uint32_t x = seed * 2654435761u + 7u;
-  auto pick = [&x](int lo, int hi) {
+// Small seeded random numbers for the two random buttons.
+struct Dice {
+  uint32_t x;
+  int operator()(int lo, int hi) {
     x ^= x << 13; x ^= x >> 17; x ^= x << 5;
     return lo + (int)((x >> 8) % (uint32_t)(hi - lo + 1));
-  };
+  }
+};
+
+inline Grit RandomGrit(uint32_t seed) {
+  Dice pick{ seed * 2654435761u + 7u };
   Grit g;
   g.rate = pick(8, 24);
   g.bits = pick(4, 8);
@@ -190,11 +195,7 @@ inline float Dirt(float v, float g) { return v * (1.f + 0.5f * g) / (1.f + g * (
 
 // A random flavour from a seed, kept inside limits that stay musical and can't run away.
 inline Flavour RandomFlavour(uint32_t seed) {
-  uint32_t x = seed * 2654435761u + 1u;
-  auto pick = [&x](int lo, int hi) {
-    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
-    return lo + (int)((x >> 8) % (uint32_t)(hi - lo + 1));
-  };
+  Dice pick{ seed * 2654435761u + 1u };
   Flavour f;
   f.reso = pick(40, 88);
   f.send = pick(50, 90);
@@ -244,9 +245,8 @@ public:
     smooth_ = 1.f - expf(-1.f / (0.020f * sr_));  // about 20 ms glide
     fast_ = 1.f / (0.004f * sr_);                 // 4 ms straight-line fades
     glide_ = 1.f - expf(-1.f / (0.120f * sr_));   // echo time bends like tape
-    hp_c_ = 1.f - expf(-6.2831853f * 150.f / sr_);
-    lp_c_ = 1.f - expf(-6.2831853f * 3500.f / sr_);
     low_c_ = 1.f - expf(-6.2831853f * 150.f / sr_);
+    lp_c_ = 1.f - expf(-6.2831853f * 3500.f / sr_);
     noise_fall_ = 1.f - 1.f / (0.400f * sr_);
     Reset();
   }
@@ -361,7 +361,7 @@ public:
       // start a repeat once enough audio has been recorded. STUTTER holds on to the last drum
       // hit, so later hits don't move it, and starts as soon as there is one loop's worth after
       // it; with no recent hit it takes the newest audio.
-      beat_len_ = rep_ ? FitSamples(live.beat_s, sr_, rep_frames_) : 0;
+      const int beat_len = rep_ ? FitSamples(live.beat_s, sr_, rep_frames_) : 0;
       if (!stutter) lock_ = -1;
       if (rep_ && want_loop && !looping_ && rep_mix_ == 0.f) {
         if (stutter && lock_ < 0 && since_hit_ + kPreHit <= filled_) lock_ = since_hit_ + kPreHit;
@@ -388,22 +388,19 @@ public:
 
         const float raw[2] = { l[i], p.mono ? l[i] : r[i] };
         float x[2] = { raw[0], raw[1] };
+        const float al = fabsf(raw[0]), ar = fabsf(raw[1]);
+        const float peak = al > ar ? al : ar;
 
         // ---- hit finder (for STUTTER and the squelch) ----
-        {
-          const float al = fabsf(raw[0]), ar = fabsf(raw[1]);
-          const float v = al > ar ? al : ar;
-          if (rep_ && !looping_) {
-            if (since_hit_ < kNoHit) ++since_hit_;
-            if (v > env_ * 2.f + 0.1f && since_hit_ > hit_gap) since_hit_ = 0;
-          }
-          env_ = v > env_ ? v : env_ * env_fall;
+        if (rep_ && !looping_) {
+          if (since_hit_ < kNoHit) ++since_hit_;
+          if (peak > env_ * 2.f + 0.1f && since_hit_ > hit_gap) since_hit_ = 0;
         }
+        env_ = peak > env_ ? peak : env_ * env_fall;
 
         // ---- break repeat ----
         if (looping_) {
-          const bool hold = want_loop;
-          rep_mix_ += hold ? fast_ : -fast_;
+          rep_mix_ += want_loop ? fast_ : -fast_;
           if (rep_mix_ > 1.f) rep_mix_ = 1.f;
           if (rep_mix_ <= 0.f) { rep_mix_ = 0.f; looping_ = false; filled_ = 0; since_hit_ = kNoHit; lock_ = -1; }
           if (looping_) {
@@ -429,7 +426,7 @@ public:
           }
         }
         // a hit loop keeps recording up to one beat past its hit, so longer lengths stay open
-        if (rep_ && (!looping_ || (anchored_ && loop_max_ < beat_len_))) {
+        if (rep_ && (!looping_ || (anchored_ && loop_max_ < beat_len))) {
           if (looping_) ++loop_max_;
           else if (lock_ >= 0) ++lock_;
           rep_[2 * rep_w_] = Pack16(raw[0]);
@@ -439,7 +436,6 @@ public:
         }
 
         // ---- filter ----
-        const float wet = wet_;
         float y[2];
         for (int c = 0; c < 2; ++c) {
           const float v0 = x[c];
@@ -449,7 +445,7 @@ public:
           ic1_[c] = 2.f * v1 - ic1_[c];
           ic2_[c] = 2.f * v2 - ic2_[c];
           const float filt = highpass_ ? (v0 - d * v1 - v2) : v2;
-          y[c] = wet < 0.0001f ? v0 : v0 + (SoftKnee(filt) - v0) * wet;
+          y[c] = wet_ < 0.0001f ? v0 : v0 + (SoftKnee(filt) - v0) * wet_;
         }
 
         // ---- dirt (after the filter, so the filter cannot strip it off again) ----
@@ -493,8 +489,8 @@ public:
           const int b = a + 1 >= echo_len_ ? 0 : a + 1;
           float e = Unpack16(echo_[a]) + (Unpack16(echo_[b]) - Unpack16(echo_[a])) * frac;
 
-          hp_ += (e - hp_) * hp_c_;                // thin the lows of each repeat
-          lp_ += ((e - hp_) - lp_) * echo_lp_c;        // and soften the highs
+          hp_ += (e - hp_) * low_c_;                // thin the lows of each repeat
+          lp_ += ((e - hp_) - lp_) * echo_lp_c;     // and soften the highs
           const float back = lp_ * fb_ + (y[0] + y[1]) * 0.5f * send_;
           echo_[echo_w_] = Pack16(SoftKnee(back));
           if (++echo_w_ >= echo_len_) echo_w_ = 0;
@@ -511,9 +507,7 @@ public:
 
         // ---- LIFT noise: swells with the push, follows the drums, silent when they are ----
         if (noise_ > 0.f) {
-          const float al = fabsf(raw[0]), ar = fabsf(raw[1]);
-          const float v = al > ar ? al : ar;
-          if (v > noise_amp_) noise_amp_ += (v - noise_amp_) * fast_;
+          if (peak > noise_amp_) noise_amp_ += (peak - noise_amp_) * fast_;
           else noise_amp_ *= noise_fall_;
           if (noise_amp_ < 1e-5f) noise_amp_ = 0.f;
           const float amp = 0.22f * noise_ * noise_ * noise_amp_;
@@ -572,12 +566,12 @@ private:
   }
 
   float sr_ = 48000.f, smooth_ = 0.002f, fast_ = 0.005f, glide_ = 0.0002f;
-  float hp_c_ = 0.02f, lp_c_ = 0.4f;
+  float low_c_ = 0.02f, lp_c_ = 0.4f;          // one-pole steps: 150 Hz and 3.5 kHz
   float ic1_[2] = {0, 0}, ic2_[2] = {0, 0};
   float k_ = 0.f, r_ = 0.f, level_ = 1.f, wet_ = 0.f, on_ = 1.f;
   bool highpass_ = false;
   float drive_ = 0.f;
-  float dark_ = 0.f, low_c_ = 0.02f, fizz_[2] = {0, 0}, low_[2] = {0, 0};
+  float dark_ = 0.f, fizz_[2] = {0, 0}, low_[2] = {0, 0};
   float noise_ = 0.f, noise_amp_ = 0.f, noise_fall_ = 1.f, noise_lp_[2] = {0, 0};
   uint32_t seed_ = 0x2545f491u;
   float crush_ = 0.f, phase_ = 1.f, held_[2] = {0, 0}, cr1_[2] = {0, 0}, cr2_[2] = {0, 0};
@@ -586,7 +580,7 @@ private:
   // STUTTER: a loop "anchored" on a drum hit counts forward from loop_start_
   bool anchored_ = false;
   int lock_ = -1;             // samples recorded since the held hit, -1 = none held
-  int loop_start_ = 0, beat_len_ = 0;
+  int loop_start_ = 0;
 
   int16_t *echo_ = nullptr, *rep_ = nullptr;
   int echo_len_ = 0, rep_frames_ = 0, echo_w_ = 0, rep_w_ = 0;
