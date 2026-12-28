@@ -1293,10 +1293,10 @@ private:
     }
     const int o = fx_.morph_other(), ow = abs(o) * 122 / 100;
     if (ow) gfxRect(o < 0 ? 125 - ow : 3, 50, ow, 2);
-    const int name_w = glitch ? 36 : 48;
-    gfxPrint(2, 55, glitch ? "Glitch" : "Morph FX");
+    const int name_w = glitch ? 54 : 48;
+    gfxPrint(2, 55, glitch ? "Glitch FX" : "Morph FX");
     if (fx_.locked()) gfxInvert(0, 54, name_w + 3, 9); else gfxFrame(0, 53, name_w + 4, 11);   // inverted = locked
-    if (fx_.random_on()) gfxPrint(name_w + 8, 55, "*");
+    if (fx_.random_on()) gfxPrint(58, 55, "*");
     ValText v;
     if (m == 0) v.Add("CLEAN");
     else if (!glitch) { v.Add(m < 0 ? "DARK " : "LIFT "); v.Add(abs(m)); v.Add("%"); }
