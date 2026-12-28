@@ -36,9 +36,11 @@ Morph FX is the last setting on the left knob (one click anticlockwise from Seed
 | Y press | Snap to clean; press again to jump back (works when locked) |
 | Y hold | FREAKOUT, as before |
 
-DARK closes a low-pass, LIFT opens a high-pass; both add resonance, echo send and feedback,
-starting from the FX page settings. CLEAN is exactly those settings, random or not. Turning
-the fader puts FX in the audio path, the same as opening the FX page. Not saved.
+DARK closes a low-pass and adds dirt; LIFT opens a high-pass. Both add resonance, echo send
+and feedback, starting from the FX page settings. The first 80 % of each side is gentle (60 %
+of the change); the last 20 % does the rest. CLEAN is exactly the FX page settings, random or
+not. Echoes already sounding ring out. Turning the fader puts FX in the audio path, the same
+as opening the FX page. Not saved.
 
 ## When FX is in the audio path
 Not until the page is first opened after power on. Then it stays, on every Jan's page, until

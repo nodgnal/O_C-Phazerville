@@ -24,6 +24,7 @@ struct Params {
   int repeat_div = 1;   // 1/16, 1/8, 1/4
   bool reverse = false;
   bool bypass = false;
+  int drive = 0;                            // dirt, 0..100. Only Morph sets it
 };
 
 // What changes from moment to moment: gates and tempo.
@@ -42,45 +43,45 @@ inline void Clamp(Params &p) {
   p.echo_div = ClampI(p.echo_div, 0, kEchoDivs - 1);
   p.feedback = ClampI(p.feedback, 0, 95);
   p.send = ClampI(p.send, 0, 100);
+  p.drive = ClampI(p.drive, 0, 100);
   p.echo_level = ClampI(p.echo_level, 0, 100);
   p.repeat_div = ClampI(p.repeat_div, 0, kRepeatDivs - 1);
 }
 
 // Morph: one position, -100..+100, that takes the settings from where you left them towards a
-// bigger sound. Below 0 is DARK (closes a low-pass), above 0 is LIFT (opens a high-pass).
-// Both add resonance, echo send and feedback, by the amounts in the flavour. It only ever
-// adds: a setting already past the target stays where it is. 0 returns the settings unchanged.
+// bigger sound. Below 0 is DARK (closes a low-pass and adds dirt), above 0 is LIFT (opens a
+// high-pass). Both add resonance, echo send and feedback. It only ever adds: a setting already
+// past the end value stays where it is. 0 returns the settings unchanged.
 struct Flavour {
-  int reso = 35, send = 60, feedback = 70;
+  int reso = 80, send = 80, feedback = 86;  // where each ends up at 100 %
   int echo_div = -1;                        // -1 keeps the FX page's echo time
 };
+static constexpr int kMorphFilter = 85;
+
+// Knob travel to effect, both in 0..100 (result in tenths of a percent): gentle for the first
+// 80 %, which covers 60 % of the change, then the last 20 % does the rest.
+inline int MorphCurve(int m) { return m <= 80 ? (m * 15) / 2 : 600 + (m - 80) * 20; }
 
 inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) {
   Params p = base;
   const bool lift = pos > 0;
   const int m = ClampI(lift ? pos : -pos, 0, 100);
   if (m == 0) return p;
-  auto toward = [m](int from, int to) { return from + ((to - from) * m + (to >= from ? 50 : -50)) / 100; };
-  const int filter_to = lift ? (base.filter > 70 ? base.filter : 70)
-                             : (base.filter < -70 ? base.filter : -70);
-  p.filter = toward(base.filter, filter_to);
-  p.reso = toward(base.reso, base.reso > fl.reso ? base.reso : fl.reso);
-  p.send = toward(base.send, base.send > fl.send ? base.send : fl.send);
-  p.feedback = toward(base.feedback, base.feedback > fl.feedback ? base.feedback : fl.feedback);
-  // Bite: extra that only really arrives near either end (cubed), so the middle stays smooth.
-  const float bite = (float)m * m * m * 1e-6f;
-  auto more = [bite](int now, int extra, int cap) {
-    const int n = now + (int)(extra * bite + 0.5f);
-    return n > cap ? (now > cap ? now : cap) : n;
-  };
-  if (lift ? base.filter < 70 : base.filter > -70)
-    p.filter = lift ? more(p.filter, 15, 85) : -more(-p.filter, 15, 85);
-  if (base.reso < fl.reso) p.reso = more(p.reso, 35, 80);
-  if (base.send < fl.send) p.send = more(p.send, 10, 90);
-  if (base.feedback < fl.feedback) p.feedback = more(p.feedback, 10, 88);
+  const int a = MorphCurve(m);
+  auto toward = [a](int from, int to) { return from + ((to - from) * a + (to >= from ? 500 : -500)) / 1000; };
+  auto more = [&toward](int from, int to) { return toward(from, from > to ? from : to); };
+  p.filter = toward(base.filter, lift ? (base.filter > kMorphFilter ? base.filter : kMorphFilter)
+                                      : (base.filter < -kMorphFilter ? base.filter : -kMorphFilter));
+  p.reso = more(base.reso, fl.reso);
+  p.send = more(base.send, fl.send);
+  p.feedback = more(base.feedback, fl.feedback);
+  if (!lift) p.drive = toward(base.drive, 100);
   if (fl.echo_div >= 0) p.echo_div = fl.echo_div;
   return p;
 }
+
+// Soft drive. g = 0 is exactly the input; a half-scale peak stays at half scale at any g.
+inline float Dirt(float v, float g) { return v * (1.f + 0.5f * g) / (1.f + g * (v < 0.f ? -v : v)); }
 
 // A random flavour from a seed, kept inside limits that stay musical and can't run away.
 inline Flavour RandomFlavour(uint32_t seed) {
@@ -90,9 +91,9 @@ inline Flavour RandomFlavour(uint32_t seed) {
     return lo + (int)((x >> 8) % (uint32_t)(hi - lo + 1));
   };
   Flavour f;
-  f.reso = pick(10, 60);
-  f.send = pick(30, 80);
-  f.feedback = pick(40, 80);
+  f.reso = pick(40, 88);
+  f.send = pick(50, 90);
+  f.feedback = pick(60, 88);
   f.echo_div = pick(0, kEchoDivs - 1);
   return f;
 }
@@ -152,7 +153,7 @@ public:
   // Only call while audio is not being processed.
   void Reset() {
     for (int c = 0; c < 2; ++c) ic1_[c] = ic2_[c] = 0.f;
-    k_ = 0.f; r_ = 0.f; level_ = 1.f; wet_ = 0.f; on_ = 1.f; highpass_ = false;
+    k_ = 0.f; r_ = 0.f; drive_ = 0.f; level_ = 1.f; wet_ = 0.f; on_ = 1.f; highpass_ = false;
     send_ = 0.f; elevel_ = 0.f; knee_ = 0.f; delay_ = 0.f; hp_ = lp_ = 0.f;
     echo_w_ = rep_w_ = 0; filled_ = 0; rep_mix_ = 0.f; looping_ = false;
     if (echo_) memset(echo_, 0, echo_len_ * sizeof(int16_t));
@@ -188,6 +189,9 @@ public:
       if (k_ > 0.f) highpass_ = true;
       else if (k_ < 0.f) highpass_ = false;
       r_ += (p.reso - r_) * chunk_smooth;
+      drive_ += (p.drive * 0.01f - drive_) * chunk_smooth;
+      if (p.drive == 0 && drive_ < 0.001f) drive_ = 0.f;   // back to exactly clean
+      const float grit = 6.f * drive_ * drive_;
 
       float fc = k_ == 0.f ? (highpass_ ? 20.f : 18000.f) : CutoffHz(k_);
       if (fc > 0.45f * sr_) fc = 0.45f * sr_;
@@ -270,6 +274,10 @@ public:
           y[c] = wet < 0.0001f ? v0 : v0 + (SoftKnee(filt) - v0) * wet;
         }
 
+        // ---- dirt (after the filter, so the filter cannot strip it off again) ----
+        if (grit > 0.f)
+          for (int c = 0; c < 2; ++c) y[c] = Dirt(y[c], grit);
+
         // ---- dub echo (mono, added to both sides) ----
         if (echo_) {
           delay_ += (delay_t - delay_) * glide_;
@@ -338,6 +346,7 @@ private:
   float ic1_[2] = {0, 0}, ic2_[2] = {0, 0};
   float k_ = 0.f, r_ = 0.f, level_ = 1.f, wet_ = 0.f, on_ = 1.f;
   bool highpass_ = false;
+  float drive_ = 0.f;
 
   int16_t *echo_ = nullptr, *rep_ = nullptr;
   int echo_len_ = 0, rep_frames_ = 0, echo_w_ = 0, rep_w_ = 0;

@@ -9,8 +9,8 @@ int main() {
   const fx::Params z = fx::Morph(d, 0);
   Check(z.filter == d.filter && z.reso == d.reso && z.send == d.send && z.feedback == d.feedback, "0 % changes nothing");
   const fx::Params a = fx::Morph(d, -100), b = fx::Morph(d, 100);
-  Check(a.filter == -85 && a.send == 70 && a.feedback == 80 && a.reso == 70, "DARK at 100 %");
-  Check(b.filter == 85 && b.send == 70 && b.feedback == 80 && b.reso == 70, "LIFT at 100 %");
+  Check(a.filter == -85 && a.send == 80 && a.feedback == 86 && a.reso == 80 && a.drive == 100, "DARK at 100 %");
+  Check(b.filter == 85 && b.send == 80 && b.feedback == 86 && b.reso == 80 && b.drive == 0, "LIFT at 100 %");
   fx::Params hot; hot.filter = -90; hot.feedback = 95; hot.send = 80; hot.reso = 90;
   const fx::Params h = fx::Morph(hot, -100);
   Check(h.filter == -90 && h.feedback == 95 && h.send == 80 && h.reso == 90, "never turns a setting back down");
@@ -45,7 +45,7 @@ int main() {
   bool in = true, varied = false;
   for (uint32_t s = 0; s < 5000; ++s) {
     const fx::Flavour f = fx::RandomFlavour(s * 977u);
-    in = in && f.reso >= 10 && f.reso <= 60 && f.send >= 30 && f.send <= 80 && f.feedback >= 40 && f.feedback <= 80
+    in = in && f.reso >= 40 && f.reso <= 88 && f.send >= 50 && f.send <= 90 && f.feedback >= 60 && f.feedback <= 88
             && f.echo_div >= 0 && f.echo_div < fx::kEchoDivs;
     varied = varied || f.send != fx::RandomFlavour(0).send;
   }
@@ -54,7 +54,7 @@ int main() {
   const fx::Params c = fx::Morph(d, 0, rf);
   Check(c.filter == d.filter && c.send == d.send && c.echo_div == d.echo_div, "random leaves clean alone");
   // worst case: a loud tone sitting on each end's resonance, with the hottest random flavour
-  fx::Flavour max; max.reso = 60; max.send = 80; max.feedback = 80;
+  fx::Flavour max; max.reso = 88; max.send = 90; max.feedback = 88;
   for (int lift = 0; lift < 2; ++lift) {
     const fx::Params p = fx::Morph(d, lift ? 100 : -100, max);
     const float hz = fx::CutoffHz((float)p.filter);
@@ -70,6 +70,35 @@ int main() {
     }
     printf("     %s end, %.0f Hz: peak %.3f, tail after 22 s %.5f\n", lift ? "LIFT" : "DARK", hz, peak, tail);
     Check(peak <= 1.f && tail < 0.01f, "loud on the resonance: stays in range and dies away");
+  }
+  // the curve: never goes backwards, 80 % of the travel is 60 % of the change
+  bool rising = fx::MorphCurve(0) == 0 && fx::MorphCurve(80) == 600 && fx::MorphCurve(100) == 1000;
+  for (int m = 1; m <= 100; ++m) rising = rising && fx::MorphCurve(m) > fx::MorphCurve(m - 1);
+  Check(rising, "curve rises all the way");
+  bool same = true, level = true;
+  for (float v = -1.f; v <= 1.f; v += 0.001f) {
+    same = same && fx::Dirt(v, 0.f) == v;
+    level = level && fabsf(fx::Dirt(v, 6.f)) <= 1.f;
+  }
+  Check(same && level && fabsf(fx::Dirt(0.5f, 6.f) - 0.5f) < 1e-6f, "dirt: off is exact, never over, half scale holds");
+  // out to DARK 100 % and back: the audio ends up identical to never having moved
+  {
+    auto render = [&](bool moved, float *last) {
+      fx::Core core; core.Init(sr);                 // no echo, so nothing rings on
+      core.Reset();
+      fx::Live live; live.throwing = live.repeating = false; live.beat_s = 0.5f;
+      float l[128], r[128]; long n = 0;
+      for (int blk = 0; blk < 1200; ++blk) {
+        for (int i = 0; i < 128; ++i, ++n) l[i] = r[i] = 0.5f * sinf(6.2831853f * 90.f * n / sr);
+        core.Process(l, r, 128, fx::Morph(d, moved && blk < 400 ? -100 : 0), live);
+      }
+      for (int i = 0; i < 128; ++i) last[i] = l[i];
+    };
+    float x[128], y[128]; render(false, x); render(true, y);
+    float diff = 0.f;
+    for (int i = 0; i < 128; ++i) if (fabsf(x[i] - y[i]) > diff) diff = fabsf(x[i] - y[i]);
+    printf("     after DARK and back, largest difference %.7f\n", diff);
+    Check(diff < 1e-6f, "back to clean is clean");
   }
   puts(bad ? "FAILED" : "ALL PASSED");
   return bad;
