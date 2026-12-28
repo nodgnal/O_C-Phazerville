@@ -107,20 +107,29 @@ inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) 
 }
 
 // Glitch: the second set of Morph positions, stacked on top of the first. Below 0 is CRUSH
-// (fewer samples and bits, then a resonant squelch that opens on each hit), above 0 is STUTTER
-// (loops the last drum hit at 1/4, 1/8, 1/16 or 1/32 notes, then 1/16 reversed).
+// (fewer samples and bits, then a resonant squelch that opens on each hit), above 0 is STUTTER:
+// loops the last drum hit at 1/4, 1/8, 1/16, 1/32 notes, then back up in reverse from halfway.
 struct Grit {
   int rate = 16, bits = 5, reso = 75;
-  int rev_from = 94;                        // STUTTER flips to reverse from here
   bool triplet = false;
 };
 
-// Which length a STUTTER position plays: 0 none, 1 = 1/4, 2 = 1/8, 3 = 1/16, 4 = 1/32,
-// 5 = 1/16 reversed.
-inline int StutterZone(int m, const Grit &g = Grit()) {
+// STUTTER has eight fixed positions, one click each.
+constexpr int kStutterSteps = 8;
+constexpr int kStutterAt[kStutterSteps + 1] = { 0, 12, 25, 38, 50, 62, 75, 88, 100 };
+
+// Which step a position plays: 0 none, 1-4 = 1/4 to 1/32, 5-8 = 1/32 to 1/4 reversed.
+inline int StutterZone(int m) {
   if (m <= 0) return 0;
-  if (m >= g.rev_from) return 5;
-  return m < 30 ? 1 : (m < 56 ? 2 : (m < 76 ? 3 : 4));
+  int z = 1;
+  while (z < kStutterSteps && m > kStutterAt[z]) ++z;
+  return z;
+}
+
+// One click on the Glitch set: STUTTER jumps from step to step, CRUSH moves like Morph FX.
+inline int GlitchStep(int pos, int dir) {
+  if (pos < 0 || (pos == 0 && dir < 0)) return MorphStep(pos, dir);
+  return kStutterAt[ClampI(StutterZone(pos) + (dir > 0 ? 1 : -1), 0, kStutterSteps)];
 }
 
 inline Params Glitch(Params p, int pos, const Grit &g = Grit()) {
@@ -130,10 +139,10 @@ inline Params Glitch(Params p, int pos, const Grit &g = Grit()) {
     p.crush = MorphCurve(m);
     p.crush_rate = g.rate; p.crush_bits = g.bits; p.crush_reso = g.reso;
   } else {
-    static const float kBeats[6] = { 0.f, 1.f, 0.5f, 0.25f, 0.125f, 0.25f };
-    const int z = StutterZone(m, g);
+    static const float kBeats[kStutterSteps + 1] = { 0.f, 1.f, 0.5f, 0.25f, 0.125f, 0.125f, 0.25f, 0.5f, 1.f };
+    const int z = StutterZone(m);
     p.stutter = kBeats[z] * (g.triplet ? 2.f / 3.f : 1.f);
-    p.stutter_rev = z == 5;
+    p.stutter_rev = z > kStutterSteps / 2;
   }
   return p;
 }
@@ -148,7 +157,6 @@ inline Grit RandomGrit(uint32_t seed) {
   g.rate = pick(8, 24);
   g.bits = pick(4, 8);
   g.reso = pick(50, 85);
-  g.rev_from = pick(40, 47) * 2;
   g.triplet = pick(0, 2) == 0;
   return g;
 }

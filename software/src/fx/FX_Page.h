@@ -50,7 +50,7 @@ public:
   FLASHMEM void MorphTurn(int dir) {
     if (locked_[set_]) return;
     Enter();
-    pos_[set_] = MorphStep(pos_[set_], dir);
+    pos_[set_] = set_ ? GlitchStep(pos_[set_], dir) : MorphStep(pos_[set_], dir);
     back_[0] = back_[1] = 0;
     params_.bypass = false;
     Apply();
@@ -83,7 +83,7 @@ public:
   int morph_set() const { return set_; }
   int morph() const { return pos_[set_]; }
   int morph_other() const { return pos_[set_ ^ 1]; }
-  int stutter_zone() const { return StutterZone(pos_[1], grit_); }
+  int stutter_zone() const { return StutterZone(pos_[1]); }
   bool stutter_triplet() const { return grit_.triplet; }
   bool locked() const { return locked_[set_]; }
   bool random_on() const { return random_[set_]; }

@@ -46,16 +46,24 @@ int main() {
   const fx::Params d;
   Check(fx::Glitch(d, 0).crush == 0 && fx::Glitch(d, 0).stutter == 0.f, "0 % changes nothing");
   Check(fx::Glitch(d, -100).crush == 1000 && fx::Glitch(d, -40).crush == 600, "CRUSH follows the same curve");
-  const int at[6] = { 0, 10, 40, 60, 80, 96 };
-  bool zones = true; for (int z = 0; z < 6; ++z) zones = zones && fx::StutterZone(at[z]) == z;
-  Check(zones && fx::Glitch(d, 10).stutter == 1.f && fx::Glitch(d, 80).stutter == 0.125f && fx::Glitch(d, 100).stutter_rev,
-        "STUTTER: 1/4, 1/8, 1/16, 1/32, reverse");
+  const float beats[8] = { 1.f, 0.5f, 0.25f, 0.125f, 0.125f, 0.25f, 0.5f, 1.f };
+  bool zones = fx::StutterZone(0) == 0;
+  int pos = 0;
+  for (int z = 1; z <= 8; ++z) {
+    pos = fx::GlitchStep(pos, 1);                        // one click, one step
+    const fx::Params g = fx::Glitch(d, pos);
+    zones = zones && fx::StutterZone(pos) == z && g.stutter == beats[z - 1] && g.stutter_rev == (z > 4);
+  }
+  Check(zones && pos == 100 && fx::GlitchStep(100, 1) == 100, "STUTTER: eight steps up, mirrored from halfway");
+  for (int z = 7; z >= 0; --z) { pos = fx::GlitchStep(pos, -1); zones = zones && fx::StutterZone(pos) == z; }
+  Check(zones && pos == 0 && fx::GlitchStep(0, -1) == -5 && fx::GlitchStep(-5, 1) == 0 && fx::GlitchStep(-40, -1) == -42,
+        "steps back to clean; CRUSH keeps its fine clicks");
   // stacking: both sets reach the sound
   const fx::Params s = fx::Glitch(fx::Morph(d, -100), -100);
   Check(s.filter == -85 && s.drive == 100 && s.crush == 1000, "stacks on DARK");
 
   // STUTTER: loops the last hit, in time
-  for (int m : { 10, 40, 60, 80 }) {
+  for (int m : { 12, 25, 38, 50, 62, 75, 88, 100 }) {
     Rig rig(false);
     rig.Run(d, 600);
     const std::vector<float> o = rig.Run(fx::Glitch(d, m), 700);
@@ -83,23 +91,23 @@ int main() {
       }
     };
     run(d, 600);
-    run(fx::Glitch(d, 10), 200);
+    run(fx::Glitch(d, 12), 200);
     const bool started = rig.core.looping();
-    run(fx::Glitch(d, 80), 300);          // down to 1/32 ...
-    run(fx::Glitch(d, 10), 300);          // ... and the full 1/4 is still there
+    run(fx::Glitch(d, 50), 300);          // down to 1/32 ...
+    run(fx::Glitch(d, 100), 300);         // ... and the full 1/4, reversed, is still there
     Check(started && rig.core.looping() && rig.core.loop_length() == 22059, "busy drums: 1/4 starts and comes back");
   }
   // start straight in at 1/32, then open up to 1/4
   {
     Rig rig(false); rig.Run(d, 600);
-    rig.Run(fx::Glitch(d, 80), 400);
-    rig.Run(fx::Glitch(d, 10), 800);
+    rig.Run(fx::Glitch(d, 50), 400);
+    rig.Run(fx::Glitch(d, 100), 800);
     Check(rig.core.loop_length() == 22059, "starting short still opens to the full beat");
   }
   // no hits (a steady tone) still stutters
-  { Rig rig; rig.Run(d, 600, false); rig.Run(fx::Glitch(d, 60), 100, false); Check(rig.core.looping(), "steady sound stutters too"); }
+  { Rig rig; rig.Run(d, 600, false); rig.Run(fx::Glitch(d, 38), 100, false); Check(rig.core.looping(), "steady sound stutters too"); }
   // the repeat gate still works by itself and wins over STUTTER
-  { Rig rig; rig.Run(d, 600); rig.live.repeating = true; rig.Run(fx::Glitch(d, 80), 100); Check(rig.core.looping(), "repeat gate still works"); }
+  { Rig rig; rig.Run(d, 600); rig.live.repeating = true; rig.Run(fx::Glitch(d, 50), 100); Check(rig.core.looping(), "repeat gate still works"); }
 
   // CRUSH: stays in range, makes a difference, silent in = silent out, goes back exactly
   {
@@ -118,7 +126,7 @@ int main() {
     const fx::Grit g = fx::RandomGrit(seed * 977u);
     int m = 0;
     for (int step = 0; step < 80; ++step) {
-      m = fx::MorphStep(m, step < 40 ? -1 : 1);
+      m = fx::GlitchStep(m, step < 40 ? -1 : 1);
       rig.Run(fx::Glitch(fx::Morph(d, step & 8 ? -90 : 0, fl), m, g), 12);
     }
     for (int step = 0; step < 40; ++step) rig.Run(fx::Glitch(fx::Morph(d, -100, fl), -100, g), 20, step < 20);
@@ -133,8 +141,7 @@ int main() {
   bool in = true;
   for (uint32_t s = 0; s < 3000; ++s) {
     const fx::Grit g = fx::RandomGrit(s * 13u);
-    in = in && g.rate >= 8 && g.rate <= 24 && g.bits >= 4 && g.bits <= 8 && g.reso >= 50 && g.reso <= 85
-            && g.rev_from >= 80 && g.rev_from <= 94;
+    in = in && g.rate >= 8 && g.rate <= 24 && g.bits >= 4 && g.bits <= 8 && g.reso >= 50 && g.reso <= 85;
   }
   Check(in, "random stays in limits");
   puts(bad ? "FAILED" : "ALL PASSED");

@@ -1292,7 +1292,12 @@ private:
       gfxFrame(1, 33, 126, 15);
       const int w = abs(m) * 122 / 100;
       if (m < 0 && w) gfxRect(125 - w, 36, w, 9);
-      if (m > 0 && w) gfxRect(3, 36, w, 9);
+      if (m > 0 && !glitch) gfxRect(3, 36, w, 9);
+      if (m > 0 && glitch) {                                // STUTTER: solid to the centre line, then outlined
+        gfxRect(3, 36, (m < 50 ? m : 50) * 60 / 50, 9);
+        if (m > 50) gfxFrame(65, 36, (m - 50) * 60 / 50, 9);
+        gfxRect(63, 31, 2, 19);
+      }
     }
     const int o = fx_.morph_other(), ow = abs(o) * 122 / 100;
     if (ow) gfxRect(o < 0 ? 125 - ow : 3, 50, ow, 2);
@@ -1305,10 +1310,10 @@ private:
     else if (!glitch) { v.Add(m < 0 ? "DARK " : "LIFT "); v.Add(abs(m)); v.Add("%"); }
     else if (m < 0) { v.Add("CRUSH "); v.Add(-m); v.Add("%"); }
     else {
-      static const char *const kZone[6] = { "", "1/4", "1/8", "1/16", "1/32", "REV" };
+      static const char *const kZone[9] = { "", "1/4", "1/8", "1/16", "1/32", "R1/32", "R1/16", "R1/8", "R1/4" };
       const int z = fx_.stutter_zone();
       v.Add(kZone[z]);
-      if (fx_.stutter_triplet() && z < 5) v.Add("T");
+      if (fx_.stutter_triplet()) v.Add("T");
       v.Add(" "); v.Add(m); v.Add("%");
     }
     gfxPrint(126 - v.n * 6, 55, v.b);

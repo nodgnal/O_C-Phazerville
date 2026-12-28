@@ -53,14 +53,15 @@ The thin line under the bar is the other set.
 | Right turn | Does |
 |---|---|
 | Left of CLEAN: CRUSH | Fewer samples and bits, then a resonant squelch that opens on each hit |
-| Right of CLEAN: STUTTER | Loops the last drum hit: 1/4 (from 5 %), 1/8 (30), 1/16 (56), 1/32 (76), 1/16 reversed, shown as REV (94) |
+| Right of CLEAN: STUTTER | Loops the last drum hit. One click per step: 1/4 (12 %), 1/8 (25), 1/16 (38), 1/32 (50), then in reverse, R1/32 (62), R1/16 (75), R1/8 (88), R1/4 (100) |
+
+The STUTTER bar has a centre line: solid up to halfway, outlined beyond it for the reverse steps.
 
 STUTTER lengths follow Jan's tempo (trig 1 with SYNC EXT). It holds one hit until you go back to
 CLEAN. After CLEAN it needs a moment of new audio before it can grab again. A new length starts at
 the end of the current loop. A repeat gate (trig 4) takes over the
 length and direction while it is high. A steady sound with no hits loops the newest audio.
-Random picks a new crush character, a reverse point from 80 to 94 % and sometimes triplets (a T
-after the length). Without PSRAM a length that does not fit the 0.52 s buffer is halved: below
+Random picks a new crush character and sometimes triplets (a T after the length). Without PSRAM a length that does not fit the 0.52 s buffer is halved: below
 about 116 BPM, 1/4 plays as 1/8 although the screen still says 1/4.
 
 ## When FX is in the audio path
