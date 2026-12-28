@@ -41,7 +41,7 @@ Morph FX is the last setting on the left knob (one click anticlockwise from Seed
 | Y hold | FREAKOUT, as before |
 
 DARK closes a low-pass (to about 95 Hz), adds dirt, takes the fizz off it, pushes the low end
-and darkens the echoes; its level comes down by up to 5 dB to match. LIFT opens a high-pass up to
+and darkens the echoes; its level is trimmed so it stays about as loud as CLEAN. LIFT opens a high-pass up to
 about 1 kHz at 70 % and holds it there. From 70 % noise swells underneath (it follows the drums,
 so silence stays silent) with some drive, and from 80 % the last drum hit rolls: 1/8, then 1/16
 at 90 %, 1/32 at 98 %. STUTTER overrides the roll. Both sides add resonance, echo send and
@@ -57,7 +57,7 @@ The thin line under the bar is the other set.
 
 | Right turn | Does |
 |---|---|
-| Left of CLEAN: CRUSH | Fewer samples and bits, then a resonant squelch that opens on each hit |
+| Left of CLEAN: CRUSH | Fewer samples and bits, then a resonant squelch that opens on each hit. From 65 % it gets darker; from 80 % echo comes in (up to 40 % send, feedback 65 %, your echo time) |
 | Right of CLEAN: STUTTER | Loops the last drum hit. One click per step: 1/4 (12 %), 1/8 (25), 1/16 (38), 1/32 (50), then in reverse, R1/32 (62), R1/16 (75), R1/8 (88), R1/4 (100) |
 
 The STUTTER bar has a centre line: solid up to halfway, outlined beyond it for the reverse steps.
@@ -91,8 +91,8 @@ the buffer is halved so it stays in time (without PSRAM: 1/4 at 80 BPM or slower
 ## Status
 Computer tests pass (test/fx). Both audio builds compile and link with gcc 13 outside PlatformIO;
 MTP is only built on the user's PC. The FX page with the MONO L start-up has been built there
-(RAM1 check cleared) and run on the module. Not yet heard on the module: the eight STUTTER steps,
-the new DARK and LIFT, and this tidy-up (which leaves the sound bit for bit the same).
+(RAM1 check cleared) and run on the module, and so have STUTTER and LIFT. Not yet heard on the
+module: the DARK level trim and the CRUSH low-pass and echo.
 
 ## Test on the module
 1. Back up presets; keep your current firmware file.

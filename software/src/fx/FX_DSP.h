@@ -88,6 +88,13 @@ inline int MorphStep(int pos, int dir) {
   return ClampI(pos + (dir > 0 ? step : -step), -100, 100);
 }
 
+// How much DARK takes off the level, in thousandths of a percent, so that the added weight and
+// resonance don't make it louder than clean. a = 0..1000.
+inline int DarkTrim(int a) {
+  if (a <= 600) return a * 55;
+  return a <= 900 ? 33000 + (a - 600) * 93 : 60900 + (a - 900) * 65;
+}
+
 inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) {
   Params p = base;
   const bool lift = pos > 0;
@@ -115,7 +122,7 @@ inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) 
   if (!lift) {
     p.drive = toward(base.drive, 100);
     p.dark = a;
-    p.level = base.level - base.level * a * 45 / 100000;   // up to 5 dB down: weight and resonance add level
+    p.level = base.level - base.level * DarkTrim(a) / 100000;
   } else {
     const int push = a > 800 ? (a - 800) * 5 : 0;          // 0..1000 over the top 30 %
     p.noise = push;
@@ -131,7 +138,8 @@ inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) 
 }
 
 // Glitch: the second set of Morph positions, stacked on top of the first. Below 0 is CRUSH
-// (fewer samples and bits, then a resonant squelch that opens on each hit), above 0 is STUTTER:
+// (fewer samples and bits, then a resonant squelch that opens on each hit; darker from 65 %,
+// with echo from 80 %), above 0 is STUTTER:
 // loops the last drum hit at 1/4, 1/8, 1/16, 1/32 notes, then back up in reverse from halfway.
 struct Grit {
   int rate = 16, bits = 5, reso = 75;
@@ -162,6 +170,12 @@ inline Params Glitch(Params p, int pos, const Grit &g = Grit()) {
   if (pos < 0) {
     p.crush = MorphCurve(m);
     p.crush_rate = g.rate; p.crush_bits = g.bits; p.crush_reso = g.reso;
+    const int from = MorphCurve(80);                  // echo comes in over the last 20 %
+    if (p.crush > from) {
+      const int push = (p.crush - from) * 1000 / (1000 - from);
+      if (p.send < 40) p.send += (40 - p.send) * push / 1000;
+      if (p.feedback < 65) p.feedback += (65 - p.feedback) * push / 1000;
+    }
   } else {
     static const float kBeats[kStutterSteps + 1] = { 0.f, 1.f, 0.5f, 0.25f, 0.125f, 0.125f, 0.25f, 0.5f, 1.f };
     const int z = StutterZone(m);
@@ -358,6 +372,15 @@ public:
         cmix = a * 20.f > 1.f ? 1.f : a * 20.f;                    // fades in over the first clicks
       }
 
+      // from 65 % of CRUSH a low-pass closes, taming the top end it creates
+      const float crush_dark_from = MorphCurve(65) * 0.001f;
+      float dark_c = 0.f, dark_mix = 0.f;
+      if (crush_ > crush_dark_from) {
+        const float t = (crush_ - crush_dark_from) / (1.f - crush_dark_from);
+        dark_c = 1.f - expf(-6.2831853f * 12000.f * powf(2000.f / 12000.f, t) / sr_);
+        dark_mix = t * 4.f > 1.f ? 1.f : t * 4.f;
+      }
+
       // start a repeat once enough audio has been recorded. STUTTER holds on to the last drum
       // hit, so later hits don't move it, and starts as soon as there is one loop's worth after
       // it; with no recent hit it takes the newest audio.
@@ -474,7 +497,13 @@ public:
             const float v2 = cr2_[c] + c2 * cr1_[c] + c3 * v3;
             cr1_[c] = 2.f * v1 - cr1_[c];
             cr2_[c] = 2.f * v2 - cr2_[c];
-            y[c] += (SoftKnee(v2) - y[c]) * cmix;
+            float out = SoftKnee(v2);
+            if (dark_mix > 0.f) {
+              cl1_[c] += (out - cl1_[c]) * dark_c;
+              cl2_[c] += (cl1_[c] - cl2_[c]) * dark_c;
+              out += (cl2_[c] - out) * dark_mix;
+            } else cl1_[c] = cl2_[c] = out;          // ready to fade in without a jump
+            y[c] += (out - y[c]) * cmix;
           }
         }
 
@@ -558,7 +587,7 @@ private:
   void ResetDark() { fizz_[0] = fizz_[1] = low_[0] = low_[1] = 0.f; }
   void ResetCrush() {
     phase_ = 1.f;
-    for (int c = 0; c < 2; ++c) held_[c] = cr1_[c] = cr2_[c] = 0.f;
+    for (int c = 0; c < 2; ++c) held_[c] = cr1_[c] = cr2_[c] = cl1_[c] = cl2_[c] = 0.f;
   }
   void Glide(float &v, float target) const {
     v += (target - v) * smooth_;
@@ -575,6 +604,7 @@ private:
   float noise_ = 0.f, noise_amp_ = 0.f, noise_fall_ = 1.f, noise_lp_[2] = {0, 0};
   uint32_t seed_ = 0x2545f491u;
   float crush_ = 0.f, phase_ = 1.f, held_[2] = {0, 0}, cr1_[2] = {0, 0}, cr2_[2] = {0, 0};
+  float cl1_[2] = {0, 0}, cl2_[2] = {0, 0};      // CRUSH low-pass
   float env_ = 0.f;
   int since_hit_ = kNoHit;
   // STUTTER: a loop "anchored" on a drum hit counts forward from loop_start_

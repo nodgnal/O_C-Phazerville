@@ -11,7 +11,7 @@ int main() {
   Check(z.filter == d.filter && z.reso == d.reso && z.send == d.send && z.feedback == d.feedback, "0 % changes nothing");
   const fx::Params a = fx::Morph(d, -100), b = fx::Morph(d, 100);
   Check(a.filter == -92 && a.send == 80 && a.feedback == 86 && a.reso == 80 && a.drive == 100 && a.dark == 1000
-        && a.noise == 0 && a.stutter == 0.f && a.level == 55, "DARK at 100 %");
+        && a.noise == 0 && a.stutter == 0.f && a.level == 33, "DARK at 100 %");
   Check(b.filter == 68 && b.send == 80 && b.feedback == 86 && b.reso == 80 && b.drive == 45 && b.noise == 1000
         && b.dark == 0 && b.stutter == 0.125f && b.level == 86, "LIFT at 100 %");
   const fx::Params q = fx::Morph(d, 70);

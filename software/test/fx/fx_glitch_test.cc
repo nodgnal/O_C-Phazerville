@@ -109,6 +109,9 @@ int main() {
   // the repeat gate still works by itself and wins over STUTTER
   { Rig rig; rig.Run(d, 600); rig.live.repeating = true; rig.Run(fx::Glitch(d, 50), 100); Check(rig.core.looping(), "repeat gate still works"); }
 
+  const fx::Params e80 = fx::Glitch(d, -80), e100 = fx::Glitch(d, -100);
+  Check(e80.send == d.send && e80.feedback == d.feedback && e100.send == 40 && e100.feedback == 65,
+        "CRUSH: echo comes in above 80 %");
   // CRUSH: stays in range, makes a difference, silent in = silent out, goes back exactly
   {
     Rig a(false), b(false);
