@@ -19,10 +19,10 @@ external clock on trigger 1).
 | Z | Run / stop, as everywhere |
 | A / B | Previous / next page, as everywhere |
 
-On every page, once FX has been opened: gate on trigger 3 = throw, gate on trigger 4 = repeat.
+On every Jan's page: gate on trigger 3 = throw, gate on trigger 4 = repeat.
 
 Settings: Filter, Reso, Echo time (1/16, 1/8, dotted 1/8, 1/4), Feedback, Send (0 = throws only),
-Echo vol, Repeat (1/16, 1/8, 1/4), Reverse, Level, Input (STEREO or MONO L).
+Echo vol, Repeat (1/16, 1/8, 1/4), Reverse, Level, Input (MONO L by default, or STEREO).
 
 The header reads FX, DRY, THROW, REPEAT, MORPH or GLITCH (those two while that set is off
 CLEAN), or NO MEM.
@@ -43,8 +43,7 @@ DARK closes a low-pass and adds dirt; LIFT opens a high-pass. Both add resonance
 and feedback, starting from the FX page settings. The first 40 % of each side covers 60 %
 of the change; the other 60 % of the fader is the fine part. DARK holds the resonance back a
 little around 85 % and gives it all at 100 %. Random also changes the echo time. CLEAN is exactly the FX page settings, random or
-not. Echoes already sounding ring out. Turning the fader puts FX in the audio path, the same
-as opening the FX page. Not saved.
+not. Echoes already sounding ring out. Not saved.
 
 ## GLITCH, the second Morph set
 Hold the left knob on Morph FX to swap between Morph FX and Glitch FX (the name on screen). Both keep their positions and
@@ -65,14 +64,15 @@ after the length). Without PSRAM a length that does not fit the 0.52 s buffer is
 about 116 BPM, 1/4 plays as 1/8 although the screen still says 1/4.
 
 ## When FX is in the audio path
-Not until, after power on, the FX page is opened or a Morph FX fader is turned. Then it stays, on every Jan's page, until
-the app menu is opened; Quadrants then has the outputs again. While FX is in, you hear the
-input through FX, not Quadrants.
+Whenever Jan's Freakout is the current app, from power on, on every Jan's page. It is clean
+until played, so with MONO L the left input is on both outputs straight away. While it is in, you
+hear the input through FX, not Quadrants, and FX uses processor time. Opening the app menu gives
+the outputs back to Quadrants.
 
 FX settings are NOT saved yet: they reset at power off. Jan's save format is unchanged.
 
 Memory: without PSRAM, 0.75 s of echo and 0.52 s of repeat (about 155 KB of RAM2), taken the
-first time FX is used and kept until power off. With PSRAM, 2 s each. An echo note longer than
+first time Jan's opens and kept until power off. With PSRAM, 2 s each. An echo note longer than
 the buffer is halved so it stays in time (without PSRAM: 1/4 at 80 BPM or slower).
 
 ## Changes to existing files

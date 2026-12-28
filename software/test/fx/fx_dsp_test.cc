@@ -22,6 +22,8 @@ int main() {
   for (float sr : { 44100.f, 48000.f }) {
     fx::Core c; c.Init(sr);
     fx::Params p;
+    CHECK(p.mono, "input does not default to mono");
+    p.mono = false;                      // the stereo checks below need both inputs
 
     // filter off, level 100: bit-for-bit the same as the input
     float l[128], r[128], l0[128], r0[128];

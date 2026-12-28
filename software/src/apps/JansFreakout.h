@@ -35,7 +35,7 @@
 //
 // Inputs:  trigger 1 = external clock (when SYNC = EXT), trigger 2 = reset,
 //          CV 1-8 = modulation sources (see the CV page).
-//          FX build, once FX is in use: trigger 3 = throw, trigger 4 = repeat.
+//          FX build, on every page: trigger 3 = throw, trigger 4 = repeat.
 // Outputs: 1-8 = lanes 1-8.
 //
 // Controls:

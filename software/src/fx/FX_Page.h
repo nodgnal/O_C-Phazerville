@@ -3,8 +3,8 @@
 // has short hooks into it (search for JF_FX). Morph FX and Glitch FX, played from Jan's
 // PLAY page, live here too.
 //
-// FX stays out of the audio path until the page is first opened. After that it stays in
-// while Jan's is the current app, on every page, and leaves when the app menu is opened.
+// FX is in the audio path whenever Jan's is the current app, clean until played (so a mono
+// input is on both outputs from the start). It leaves when the app menu is opened.
 #pragma once
 #include "../AudioIO.h"
 #include "FX_Audio.h"
@@ -37,8 +37,8 @@ public:
     selected_ = false;
     if (used_) OC::AudioIO::SelectFx(false);
   }
-  FLASHMEM void Resume() {
-    if (!used_) return;
+  FLASHMEM void Resume() {                  // Jan's opened: FX joins the audio path, clean until played
+    if (!used_) { Enter(); return; }
     Apply();
     OC::AudioIO::SelectFx(true);
   }

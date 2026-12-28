@@ -41,7 +41,10 @@ int main() {
     auto feed = [&] { f.in_[0] = Block(0.5f); f.in_[1] = Block(0.25f); f.update(); };
     feed(); CHECK(!f.out_[0], "inactive effect made output");
     f.SetActive(true); feed();
-    CHECK(f.out_[0] && f.out_[0]->data[127] == 0.5f && f.out_[1]->data[127] == 0.25f, "dry signal changed");
+    CHECK(f.out_[0] && f.out_[0]->data[127] == 0.5f && f.out_[1]->data[127] == 0.5f, "default is not left on both outputs");
+    Drop(f);
+    fx::Params stereo; stereo.mono = false; f.SetParams(stereo); feed();
+    CHECK(f.out_[0] && f.out_[0]->data[127] == 0.5f && f.out_[1]->data[127] == 0.25f, "stereo dry signal changed");
     Drop(f); f.update(); CHECK(f.out_[0] && f.out_[0]->data[0] == 0.f, "silent input not processed");
     Drop(f);
     f.SetActive(false);

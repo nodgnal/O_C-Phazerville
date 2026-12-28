@@ -16,7 +16,7 @@ struct Params {
   int filter = 0;       // -100..-1 low-pass, 0 off, 1..100 high-pass
   int reso = 0;         // 0..100
   int level = 100;      // 0..100 %, 100 = unity
-  bool mono = false;    // true: left input feeds both sides
+  bool mono = true;     // true: left input feeds both sides
   int echo_div = 2;     // 1/16, 1/8, dotted 1/8, 1/4
   int feedback = 45;    // 0..95 %
   int send = 0;         // 0..100 % always sent to the echo (a throw sends 100%)
