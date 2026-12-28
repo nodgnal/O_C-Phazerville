@@ -113,8 +113,11 @@ inline int32_t ChromaticPitch(int, int note) { return (int32_t)(note - 64) * 128
 enum ModParam : uint8_t {
   JM_DENSITY, JM_RANGE, JM_PROB, JM_LEVEL, JM_OFFSET, JM_WIDTH,
   JM_SLEW, JM_ACCENT, JM_TIE, JM_PULSES, JM_SEED, JM_BANK,
-  JM_OCTJ, JM_REPEAT, JM_BIAS, JM_SKEW, JM_ATTACK, JM_DECAY, JM_COUNT
+  JM_OCTJ, JM_REPEAT, JM_BIAS, JM_SKEW, JM_ATTACK, JM_DECAY,
+  JM_ENERGY, JM_CHAOS, JM_SPACE, JM_FOCUS,     // v8.1: the four macros (see "macros" below)
+  JM_COUNT
 };
+static constexpr int JM_MACRO0 = JM_ENERGY;   // the first macro; macro m is JM_MACRO0 + m
 struct ModInfo { const char *name; int16_t lo, hi; };
 static_assert(JM_COUNT <= 32, "Engine::modded is a 32-bit mask: one bit per CV-steerable setting");
 static const ModInfo kModInfo[JM_COUNT] = {
@@ -125,8 +128,26 @@ static const ModInfo kModInfo[JM_COUNT] = {
   {"BK", 0, 3},       // seed bank A-D: a CV or gate picks the bank (switches on the next bar's 1)
   {"OJ", 0, 100}, {"RP", 0, 100}, {"BI", 0, 100},
   {"SK", -100, 100},  // skew of a CV shape
-  {"AK", 1, 100}, {"DK", 1, 100}   // attack and decay of a CV shape, % of the cycle
+  {"AK", 1, 100}, {"DK", 1, 100},  // attack and decay of a CV shape, % of the cycle
+  // v8.1 macros: CV pushes the played settings toward the macro's aims, 0..100 % (+5 V at A100 = 100 %).
+  // Below 0 V does nothing: a macro amount has no negative side.
+  {"EN", 0, 100}, {"CH", 0, 100}, {"SP", 0, 100}, {"FO", 0, 100}
 };
+
+// ---------------------------------------------------------------- macros
+// A macro moves up to three settings at once, each toward its own aim:
+//     setting = base + (aim - base) * amount / 100
+// An aim the base is already past leaves that setting alone (Tie 70 stays 70 under Energy).
+//   Energy  Density (3PO) toward 7, Probability toward 100, Tie (TRIG, GATE, pitch) toward 50
+//   Chaos   Drift (own 3PO pattern) toward 100, Octave jump toward 60, Repeat toward 40 (pitch)
+//   Space   Probability toward 0, Loop shorter toward 4 steps; a lane with Loop OFF first gets a
+//           loop the length of its pattern (and stays OFF at 0)
+//   Focus   pitch lanes: Range toward 0 (root only), Bias toward 100, Octave jump toward 0
+// The PLAY page turns a macro by writing the lane's settings (Engine::lane, saved); CV pushes the
+// played copy (Engine::eff) the same way from whatever the knobs and the other CV inputs give, so
+// the knob values are never touched. Both use the rules below.
+enum MacroId : uint8_t { MC_ENERGY, MC_CHAOS, MC_SPACE, MC_FOCUS, MC_COUNT };
+static_assert(JM_MACRO0 + MC_COUNT == JM_COUNT, "the macros are the last CV settings, in MacroId order");
 // target: 0 = off, 1..8 = that lane, 9 = all lanes
 static constexpr int kModTargetAll = kLanes + 1;
 struct ModSlot {
@@ -326,16 +347,65 @@ class Engine {
   ModSlot mod[kLanes];           // one per CV input
   int32_t cv_in[kLanes] = {0};   // raw CV, 1536 per volt, set by the wrapper every tick
   uint32_t modded[kLanes] = {0}; // bit p set = setting p of this lane is moved by CV (for the display)
+  uint8_t cv_macro[kLanes][MC_COUNT] = {};   // v8.1: each macro's CV amount on each lane, 0..100 (display)
 
   // For the display: the knob value and the live (modulated) value of one setting.
-  int KnobValue(int l, int p) const { return GetMod(lane[l], p); }
-  int LiveValue(int l, int p) const { return GetMod(eff[l], p); }
+  // A macro has no knob value in the engine (the PLAY page writes the settings themselves), so for a
+  // macro the knob reads 0 and the live value is its CV amount.
+  int KnobValue(int l, int p) const { return p >= JM_MACRO0 ? 0 : GetMod(lane[l], p); }
+  int LiveValue(int l, int p) const { return p >= JM_MACRO0 ? (p < JM_COUNT ? cv_macro[l][p - JM_MACRO0] : 0) : GetMod(eff[l], p); }
+
+  // ---- macro rules (see "macros" at the top) ----
+  static int MacroLerp(int base, int aim, int amt, bool up) {
+    if (up ? aim <= base : aim >= base) return base;
+    return base + (aim - base) * amt / 100;
+  }
+  // The three settings macro m moves, read from L.
+  static void MacroGet(int m, const LaneSettings &L, uint8_t *v) {
+    if (m == MC_ENERGY)     { v[0] = L.density; v[1] = L.prob; v[2] = L.tie; }
+    else if (m == MC_CHAOS) { v[0] = L.drift; v[1] = L.octj; v[2] = L.repeat; }
+    else if (m == MC_SPACE) { v[0] = L.prob; v[1] = L.loop; v[2] = 0; }
+    else                    { v[0] = L.range; v[1] = L.bias; v[2] = L.octj; }
+  }
+  // What they should be at amount amt (0..100) from base b, for lane t whose settings are L.
+  void MacroCalc(int m, int t, const LaneSettings &L, const uint8_t *b, int amt, uint8_t *v) const {
+    const bool pitch = L.type == TYPE_CV && L.shape == SHAPE_PITCH;
+    v[0] = b[0]; v[1] = b[1]; v[2] = b[2];
+    if (amt <= 0) return;
+    if (amt > 100) amt = 100;
+    if (m == MC_ENERGY) {
+      if (L.src == SRC_3PO) v[0] = (uint8_t)MacroLerp(b[0], 7, amt, true);
+      v[1] = (uint8_t)MacroLerp(b[1], 100, amt, true);
+      if (L.type != TYPE_CV || pitch) v[2] = (uint8_t)MacroLerp(b[2], 50, amt, true);
+    } else if (m == MC_CHAOS) {
+      if (LeaderOf(t) == t && L.src == SRC_3PO) v[0] = (uint8_t)MacroLerp(b[0], 100, amt, true);
+      if (pitch) { v[1] = (uint8_t)MacroLerp(b[1], 60, amt, true); v[2] = (uint8_t)MacroLerp(b[2], 40, amt, true); }
+    } else if (m == MC_SPACE) {
+      v[0] = (uint8_t)MacroLerp(b[0], 0, amt, false);
+      const int len = b[1] ? b[1] : (L.steps ? L.steps : 16);   // Loop OFF: start from the pattern length
+      v[1] = (uint8_t)MacroLerp(len, 4, amt, false);
+    } else if (pitch) {                                          // Focus
+      v[0] = (uint8_t)MacroLerp(b[0], 0, amt, false);
+      v[1] = (uint8_t)MacroLerp(b[1], 100, amt, true);
+      v[2] = (uint8_t)MacroLerp(b[2], 0, amt, false);
+    }
+  }
+  static void MacroPut(int m, LaneSettings &L, const uint8_t *v) {
+    if (m == MC_ENERGY)     { L.density = v[0]; L.prob = v[1]; L.tie = v[2]; }
+    else if (m == MC_CHAOS) { L.drift = v[0]; L.octj = v[1]; L.repeat = v[2]; }
+    else if (m == MC_SPACE) { L.prob = v[0]; L.loop = v[1]; }
+    else                    { L.range = v[0]; L.bias = v[1]; L.octj = v[2]; }
+  }
 
   // Fold the CV inputs into eff[]. Runs every 8 ticks (about 0.5 ms).
   void ApplyMods() {
     for (int i = 0; i < kLanes; ++i) eff[i] = lane[i];
     float acc[kLanes][JM_COUNT];
-    for (int i = 0; i < kLanes; ++i) { modded[i] = 0; for (int p = 0; p < JM_COUNT; ++p) acc[i][p] = 0.0f; }
+    for (int i = 0; i < kLanes; ++i) {
+      modded[i] = 0;
+      for (int p = 0; p < JM_COUNT; ++p) acc[i][p] = 0.0f;
+      for (int m = 0; m < MC_COUNT; ++m) cv_macro[i][m] = 0;
+    }
     for (int s = 0; s < kLanes; ++s) {
       const ModSlot &m = mod[s];
       if (m.target == 0 || m.target > kModTargetAll || m.param >= JM_COUNT) continue;
@@ -364,9 +434,20 @@ class Engine {
         if (!has_last_[t][p] || fabsf(tf - (float)last) > 0.65f) { last = (int)lroundf(tf); has_last_[t][p] = true; }
         int v = last;
         if (p != JM_SEED) { if (v < lo) v = lo; if (v > hi) v = hi; }
-        SetMod(eff[t], p, v);
+        if (p >= JM_MACRO0) cv_macro[t][p - JM_MACRO0] = (uint8_t)v;   // a macro: applied below
+        else SetMod(eff[t], p, v);
       }
     }
+    // v8.1: CV on a macro pushes the played settings, from what the knobs and the CV above give,
+    // in the order Energy, Chaos, Space, Focus.
+    for (int t = 0; t < kLanes; ++t)
+      for (int m = 0; m < MC_COUNT; ++m) {
+        if (!cv_macro[t][m]) continue;
+        uint8_t b[3], v[3];
+        MacroGet(m, eff[t], b);
+        MacroCalc(m, t, eff[t], b, cv_macro[t][m], v);
+        MacroPut(m, eff[t], v);
+      }
     // The bank a lane plays switches only on the bar's 1 (see ApplyBar), so the base seed
     // comes from the playing bank, then any SD modulation moves it.
     for (int t = 0; t < kLanes; ++t) {
@@ -601,8 +682,8 @@ class Engine {
   uint32_t freakout_at = 0;                   // when the last FREAKOUT was pressed (for the screen)
   bool SeedPending(int l) const { return pend_[LeaderOf(l)] != 0; }
   uint16_t TargetSeed(int l) const { const int pl = LeaderOf(l); return pend_[pl] ? pend_seed_[pl] : lane[pl].seed; }
-  int SeedHistory(int l) const { return hist_n_[LeaderOf(l)]; }
-  void CancelSeed(int l) { pend_[l] = 0; }
+  int SeedHistory(int l) const { return hist_n_[LeaderOf(l)]; }   // used by the tests
+  void CancelSeed(int l) { pend_[l] = 0; }                         // used by the tests
 
   // Preset kits: whole-engine starting points.
   //   kit 0  DRUMS   4 trigger lanes (euclid presets) + 4 CV lanes (LFO / random)
@@ -679,11 +760,6 @@ class Engine {
     if (!c.valid || pos < 0 || pos >= c.len) return false;
     deg = NoteDegree(l, pl, c.seed, c, pos, eff[l], jump, false);
     return true;
-  }
-
-  // Volts*10 helper for the UI.
-  static int ToTenthsVolt(int32_t raw, int32_t raw_per_volt_) {
-    return (int)((int64_t)raw * 10 / raw_per_volt_);
   }
 
   // Length of one beat in seconds as the clock is running now, internal or external.
@@ -931,8 +1007,8 @@ class Engine {
 
   // Nearest degree (0..range) whose pitch is the root or the fifth, in any octave.
   // Works for any scale: it asks the quantizer what each degree sounds like. The answer is
-  // cached per lane and only worked out again when the scale or root changes,
-  // so the tick never makes more than two quantizer calls per note.
+  // cached per lane and only worked out again when the scale or root changes (25 quantizer calls,
+  // once); after that a note needs no quantizer call here.
   int NearestAnchor(int i, int deg, int range, bool fill = true) const {
     const uint32_t key = 1u | (uint32_t)eff[i].scale << 8 | (uint32_t)eff[i].root << 16;   // not range: CV may move it
     if (anchor_key_[i] != key && !fill) return deg;     // the screen never fills the cache (the tick owns it)

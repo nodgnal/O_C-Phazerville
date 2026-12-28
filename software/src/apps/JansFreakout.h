@@ -58,7 +58,8 @@
 //                       elsewhere it only cancels typing a seed
 //   Y hold              on PLAY only: FREAKOUT, every unlocked lane rolls a new seed on the next bar
 // PLAY page (v8.0 knobs): the live page. The left turn always picks the setting (Seed, Density,
-// Drift, Loop, Probability, Tie, Slide, Repeat, Octave jump, X drop, Energy, Chaos, Space). A left
+// Drift, Loop, Probability, Tie, Range, Slide, Repeat, Octave jump, X drop, Energy, Chaos, Space,
+// Focus; Range and Focus v8.1, pitch lanes only). A left
 // press randomises that setting on the selection, inside musical limits (Seed:
 // a roll). The right knob has three jobs: turn = pick lane 1-8, ALL, G1, G2 (the lane is inverted
 // in the strip); press = adjust it (the setting name turns inverse, a turn changes the value; Seed:
@@ -68,8 +69,11 @@
 // moves every lane by the same amount and remembers the shape: a lane pinned at an end comes back
 // when you turn back. G1 and G2 (v7.9) work like ALL on just their lanes. A short Y drops the setting
 // to 0 on the selection (ALL and groups keep their shape for turning back up); Y again brings it back.
-// Macros (v7.9): Energy, Chaos and Space move up to three settings at once, 0-100 % in 5 % steps, and
-// come back exactly at 0. The amount is not saved; a setting edited elsewhere starts it again from 0.
+// Macros (v7.9): Energy, Chaos and Space (and Focus, v8.1) move up to three settings at once, 0-100 %
+// in 5 % steps, and come back exactly at 0. The amount is not saved; a setting edited elsewhere starts
+// it again from 0. CV can move a macro too (v8.1, PM EN CH SP FO on the CV or MOD page): it pushes what
+// the lane plays, not the knob settings, so a save keeps the knob sound. A value on PLAY that CV is
+// moving on that lane shows a * in front.
 // Seed (PATTERN page, v7.7): edit the Seed row and it works like PLAY: right turn rolls a new random
 // seed, left turn goes back through the last 8 (the same history as PLAY). Hold the right encoder on
 // the Seed row to type a number: the left encoder picks a digit, the right encoder changes it, a right
@@ -92,7 +96,7 @@
 
 // App version, shown on the GLOBAL page. Bump it with every change you flash.
 // (Separate from kVersion below, which is the save-data format.)
-#define JF_APP_VERSION "8.0"
+#define JF_APP_VERSION "8.1"
 
 // FLASHMEM: screen, menu and save code runs from flash, keeping the fast RAM (RAM1)
 // for the 60 us tick. Never on Controller() or anything the engine calls each tick.
@@ -160,8 +164,9 @@ public:
 
   FLASHMEM void View() const {
     // Header (v8.0): the app name, then one square per page in the page order (PLAY, SOUND,
-    // PATTERN, SCOPE, MOD, CV, GLOBAL); the filled one is this page. SCOPE has a square only on a
-    // CV lane, and its page uses the whole screen (no header).
+    // PATTERN, SCOPE, MOD, CV, GLOBAL, and FX in the FX build); the filled one is this page. SCOPE
+    // has a square only on a CV lane, and its page uses the whole screen (no header). On the FX page
+    // the name is the FX page's title (FX, DRY, THROW, ...).
     if (page == PAGE_LANE && ShownPage() == LP_SCOPE) { DrawScopePage(); return; }
 #ifdef JF_FX
     gfxHeader(page == PAGE_FX ? fx_.Title() : "Jan's FO");
@@ -330,7 +335,8 @@ public:
     if (page == PAGE_PLAY) PlayRandom();
   }
   // ---- pages (v8.0): one list, B = next, A = previous, wrapping at both ends ---------------------
-  // PLAY, SOUND, PATTERN, SCOPE (CV lanes only), MOD, CV, GLOBAL (the user's order).
+  // PLAY, SOUND, PATTERN, SCOPE (CV lanes only), MOD, CV, GLOBAL (the user's order), then FX in the
+  // FX build (so A from PLAY opens it).
   enum PageStop : int8_t { ST_PLAY, ST_SOUND, ST_PATTERN, ST_SCOPE, ST_MOD, ST_CV, ST_GLOBAL,
 #ifdef JF_FX
     ST_FX,
@@ -450,8 +456,8 @@ public:
   // This is the point of lane types: a trigger lane never shows scales, a pitch
   // lane never shows trigger length, and a lane that follows another does not show
   // timing or pattern settings it does not use.
-  // Each lane has three list pages (A and B step through them; a CV lane adds SCOPE,
-  // drawn by DrawScopePage, not here):
+  // Each lane has three list pages in the page list (a CV lane adds SCOPE, drawn by DrawScopePage,
+  // not here):
   //   SOUND    (v7.8) ratio, type, then the type's settings: TRIG trig length, level; GATE width,
   //            level; CV shape, level, offset, width, attack, decay, skew; PITCH shape, scale,
   //            root, range, octave, offset, bias, slide, repeat, octave jump, transpose; then
@@ -523,8 +529,8 @@ private:
   uint32_t rnd_ = 0x9E3779B9u;    // PLAY randomise: the app's own random numbers (mixed with the clock and CV noise)
   int8_t play_grp = 0;            // PLAY page: 1 = G1, 2 = G2 instead of lane_sel (v7.9)
   uint8_t play_grp_mask[2] = {0, 0};   // the lanes in G1 and G2 (a lane is in one at most; not saved)
-  int8_t macro_amt[3][jf::kLanes] = {};          // macro amounts 0..100 per lane (Energy, Chaos, Space)
-  uint8_t macro_base[3][jf::kLanes][3] = {};     // the settings each macro started from
+  int8_t macro_amt[jf::MC_COUNT][jf::kLanes] = {};        // macro amounts 0..100 per lane (Energy, Chaos, Space, Focus)
+  uint8_t macro_base[jf::MC_COUNT][jf::kLanes][3] = {};   // the settings each macro started from
   // PLAY page, ALL: the shape. The first turn takes a snapshot of every lane's value; after that
   // a turn moves one group offset and each lane plays snapshot + offset, held in range.
   bool play_snap_ok = false;      // false = take a new snapshot on the next ALL turn
@@ -921,19 +927,18 @@ private:
   //             frame = locked) or a box (X drop: filled = in the X group). A dot = not used by
   //             this lane. A line at y 51 marks each lane the knob acts on (the lane, every lane, or a group's).
   //   y 55      the setting's full name and the selected lane's value (or ALL, G1, G2, "G1 EMPTY")
-  // Pattern settings (Seed, Density, Drift, Loop, Probability, Tie) act on a follower's leader.
-  // v7.8: the left-knob order is Seed, Density, Drift, Loop, Probability, Tie, Slide, Repeat,
-  // Octave jump, X drop (Loop added, Steps moved off PLAY; it stays on the PATTERN page).
-  // v7.9: three macros follow X drop: Energy, Chaos, Space (see "macros" below).
-  enum PlaySet : int8_t { PS_SEED, PS_DENS, PS_DRIFT, PS_LOOP, PS_PROB, PS_TIE, PS_SLIDE, PS_REPEAT, PS_OCTJ, PS_XDROP,
-                          PS_ENERGY, PS_CHAOS, PS_SPACE,
+  // Pattern settings (Seed, Density, Drift, Loop, Probability, Tie, Energy, Space) act on a
+  // follower's leader. The left-knob order is below; Steps is on the PATTERN page only. The macros
+  // stay in jf::MacroId order (macro m is PS_ENERGY + m), and Morph (FX build) is always last.
+  enum PlaySet : int8_t { PS_SEED, PS_DENS, PS_DRIFT, PS_LOOP, PS_PROB, PS_TIE, PS_RANGE, PS_SLIDE, PS_REPEAT, PS_OCTJ, PS_XDROP,
+                          PS_ENERGY, PS_CHAOS, PS_SPACE, PS_FOCUS,
 #ifdef JF_FX
                           PS_MORPH,                       // FX morph: the whole mix, no lanes
 #endif
                           PS_COUNT };
   FLASHMEM static const char *PlayName(int ps) {
-    static const char *const n[PS_COUNT] = { "Seed", "Density", "Drift", "Loop", "Probability", "Tie",
-                                             "Slide", "Repeat", "Octave jump", "X drop", "Energy", "Chaos", "Space",
+    static const char *const n[PS_COUNT] = { "Seed", "Density", "Drift", "Loop", "Probability", "Tie", "Range",
+                                             "Slide", "Repeat", "Octave jump", "X drop", "Energy", "Chaos", "Space", "Focus",
 #ifdef JF_FX
                                              "Morph",
 #endif
@@ -950,7 +955,7 @@ private:
       case PS_SEED: case PS_PROB: case PS_LOOP: return pl;
       case PS_DENS: case PS_DRIFT: return P.src == jf::SRC_3PO ? pl : -1;
       case PS_TIE: return (P.type != jf::TYPE_CV || lpitch) ? pl : -1;
-      case PS_SLIDE: case PS_REPEAT: case PS_OCTJ: return pitch ? l : -1;
+      case PS_RANGE: case PS_SLIDE: case PS_REPEAT: case PS_OCTJ: case PS_FOCUS: return pitch ? l : -1;
       case PS_XDROP: return l;
       case PS_ENERGY: case PS_SPACE: return pl;           // pattern settings: on the leader
       case PS_CHAOS:                                      // drift (own 3PO pattern) and the pitch extras
@@ -967,11 +972,12 @@ private:
       case PS_PROB:   return L.prob;
       case PS_DRIFT:  return L.drift;
       case PS_TIE:    return L.tie;
+      case PS_RANGE:  max = 24; return L.range;           // highest scale degree; 0 = root only
       case PS_SLIDE:  return L.slew;
       case PS_REPEAT: return L.repeat;
       case PS_OCTJ:   return L.octj;
       case PS_XDROP:  max = 1; return L.xdrop;
-      case PS_ENERGY: case PS_CHAOS: case PS_SPACE: return MacroAmount(ps - PS_ENERGY, t);
+      case PS_ENERGY: case PS_CHAOS: case PS_SPACE: case PS_FOCUS: return MacroAmount(ps - PS_ENERGY, t);
       default:        max = 1; return 0;
     }
   }
@@ -984,11 +990,12 @@ private:
       case PS_PROB:   L.prob   = (uint8_t)constrain(L.prob + dir, 0, 100); break;
       case PS_DRIFT:  L.drift  = (uint8_t)constrain(L.drift + dir, 0, 100); break;
       case PS_TIE:    L.tie    = (uint8_t)constrain(L.tie + dir, 0, 100); break;
+      case PS_RANGE:  L.range  = (uint8_t)constrain(L.range + dir, 0, 24); break;
       case PS_SLIDE:  L.slew   = (uint8_t)constrain(L.slew + dir, 0, 100); break;
       case PS_REPEAT: L.repeat = (uint8_t)constrain(L.repeat + dir, 0, 100); break;
       case PS_OCTJ:   L.octj   = (uint8_t)constrain(L.octj + dir, 0, 100); break;
       case PS_XDROP:  L.xdrop  = dir > 0 ? 1 : 0; break;
-      case PS_ENERGY: case PS_CHAOS: case PS_SPACE:
+      case PS_ENERGY: case PS_CHAOS: case PS_SPACE: case PS_FOCUS:
         MacroSet(play_set - PS_ENERGY, t, constrain(MacroAmount(play_set - PS_ENERGY, t) + dir, 0, 100)); break;
       default: break;
     }
@@ -1004,8 +1011,9 @@ private:
   }
   FLASHMEM int RandIn(int lo, int hi) { return lo + (int)(Rand() % (uint32_t)(hi - lo + 1)); }
   // One random value for the current setting, inside musical limits that never silence a lane:
-  // Density 1-6, Drift 0-50, Loop OFF/2/4/8/16, Probability 40-100, Tie 0-60, Slide 0-80,
-  // Repeat and Octave jump 0-50, X drop in or out, Energy and Chaos 0-100 %, Space 0-60 % (5 % steps).
+  // Density 1-6, Drift 0-50, Loop OFF/2/4/8/16, Probability 40-100, Tie 0-60, Range 0-14 (two octaves
+  // of a 7-note scale), Slide 0-80, Repeat and Octave jump 0-50, X drop in or out, Energy, Chaos and
+  // Focus 0-100 %, Space 0-60 % (5 % steps).
   FLASHMEM int PlayRandValue() {
     switch (play_set) {
       case PS_DENS:   return RandIn(1, 6);
@@ -1013,10 +1021,11 @@ private:
       case PS_LOOP:   { const int k = RandIn(0, 4); return k ? (1 << k) : 0; }
       case PS_PROB:   return RandIn(40, 100);
       case PS_TIE:    return RandIn(0, 60);
+      case PS_RANGE:  return RandIn(0, 14);
       case PS_SLIDE:  return RandIn(0, 80);
       case PS_REPEAT: case PS_OCTJ: return RandIn(0, 50);
       case PS_XDROP:  return RandIn(0, 1);
-      case PS_ENERGY: case PS_CHAOS: return RandIn(0, 100 / kMacroStep) * kMacroStep;
+      case PS_ENERGY: case PS_CHAOS: case PS_FOCUS: return RandIn(0, 100 / kMacroStep) * kMacroStep;
       case PS_SPACE:  return RandIn(0, 60 / kMacroStep) * kMacroStep;
       default:        return 0;
     }
@@ -1073,53 +1082,15 @@ private:
   // so turning back to 0 puts the base back exactly. Editing one of the settings
   // anywhere else (or another macro, or a kit load) makes the amount read 0 and the next turn starts
   // from the new values. Nothing is saved: a save keeps the sound, the amounts start at 0.
-  //   Energy  Density (3PO) toward 7, Probability toward 100, Tie (TRIG, GATE, pitch) toward 50
-  //   Chaos   Drift (own 3PO pattern) toward 100, Octave jump toward 60, Repeat toward 40 (pitch)
-  //   Space   Probability toward 0, Loop shorter toward 4 steps; a lane with Loop OFF first gets a
-  //           loop the length of its pattern, and goes back to OFF at 0
-  // An aim the base is already past leaves that setting alone (Tie 70 stays 70 under Energy).
-  enum { MC_ENERGY, MC_CHAOS, MC_SPACE, MC_COUNT };
+  // The rules (which settings, which aims) are the engine's, shared with CV on a macro (v8.1): see
+  // "macros" in JF_Engine.h. Energy, Chaos, Space, Focus.
   static constexpr int kMacroStep = 5;
-  FLASHMEM static int MacroLerp(int base, int aim, int amt, bool up) {
-    if (up ? aim <= base : aim >= base) return base;
-    return base + (aim - base) * amt / 100;
-  }
-  FLASHMEM int PatternLen(int t) const {                // a lane's pattern length (16 when OFF / unset)
-    const jf::LaneSettings &L = engine.lane[t];
-    return L.steps ? L.steps : 16;
-  }
-  // The three settings a macro moves, read from lane t.
-  FLASHMEM void MacroGet(int m, int t, uint8_t *v) const {
-    const jf::LaneSettings &L = engine.lane[t];
-    if (m == MC_ENERGY)     { v[0] = L.density; v[1] = L.prob; v[2] = L.tie; }
-    else if (m == MC_CHAOS) { v[0] = L.drift; v[1] = L.octj; v[2] = L.repeat; }
-    else                    { v[0] = L.prob; v[1] = L.loop; v[2] = 0; }
-  }
-  // What they should be at amount amt, from base b.
+  FLASHMEM static bool IsMacro(int ps) { return ps >= PS_ENERGY && ps <= PS_FOCUS; }
+  FLASHMEM void MacroGet(int m, int t, uint8_t *v) const { jf::Engine::MacroGet(m, engine.lane[t], v); }
   FLASHMEM void MacroCalc(int m, int t, const uint8_t *b, int amt, uint8_t *v) const {
-    const jf::LaneSettings &L = engine.lane[t];
-    const bool pitch = L.type == jf::TYPE_CV && L.shape == jf::SHAPE_PITCH;
-    v[0] = b[0]; v[1] = b[1]; v[2] = b[2];
-    if (amt <= 0) return;
-    if (m == MC_ENERGY) {
-      if (L.src == jf::SRC_3PO) v[0] = (uint8_t)MacroLerp(b[0], 7, amt, true);
-      v[1] = (uint8_t)MacroLerp(b[1], 100, amt, true);
-      if (L.type != jf::TYPE_CV || pitch) v[2] = (uint8_t)MacroLerp(b[2], 50, amt, true);
-    } else if (m == MC_CHAOS) {
-      if (engine.LeaderOf(t) == t && L.src == jf::SRC_3PO) v[0] = (uint8_t)MacroLerp(b[0], 100, amt, true);
-      if (pitch) { v[1] = (uint8_t)MacroLerp(b[1], 60, amt, true); v[2] = (uint8_t)MacroLerp(b[2], 40, amt, true); }
-    } else {
-      v[0] = (uint8_t)MacroLerp(b[0], 0, amt, false);
-      const int len = b[1] ? b[1] : PatternLen(t);        // Loop OFF: start from the pattern length
-      v[1] = (uint8_t)MacroLerp(len, 4, amt, false);
-    }
+    engine.MacroCalc(m, t, engine.lane[t], b, amt, v);
   }
-  FLASHMEM void MacroPut(int m, int t, const uint8_t *v) {
-    jf::LaneSettings &L = engine.lane[t];
-    if (m == MC_ENERGY)     { L.density = v[0]; L.prob = v[1]; L.tie = v[2]; }
-    else if (m == MC_CHAOS) { L.drift = v[0]; L.octj = v[1]; L.repeat = v[2]; }
-    else                    { L.prob = v[0]; L.loop = v[1]; }
-  }
+  FLASHMEM void MacroPut(int m, int t, const uint8_t *v) { jf::Engine::MacroPut(m, engine.lane[t], v); }
   // The amount, or 0 if the settings no longer match it (edited somewhere else).
   FLASHMEM int MacroAmount(int m, int t) const {
     const int amt = macro_amt[m][t];
@@ -1138,10 +1109,21 @@ private:
     macro_amt[m][t] = (int8_t)amt;
   }
 
+  // The CV setting (jf::ModParam) behind a PLAY setting, or -1 (Drift, Loop and X drop have none).
+  FLASHMEM static int PlayMod(int ps) {
+    switch (ps) {
+      case PS_SEED: return jf::JM_SEED;   case PS_DENS: return jf::JM_DENSITY;
+      case PS_PROB: return jf::JM_PROB;   case PS_TIE: return jf::JM_TIE;
+      case PS_RANGE: return jf::JM_RANGE; case PS_SLIDE: return jf::JM_SLEW;
+      case PS_REPEAT: return jf::JM_REPEAT; case PS_OCTJ: return jf::JM_OCTJ;
+      case PS_ENERGY: case PS_CHAOS: case PS_SPACE: case PS_FOCUS: return jf::JM_MACRO0 + (ps - PS_ENERGY);
+      default: return -1;
+    }
+  }
   // Value range of a number setting on PLAY.
   FLASHMEM static void PlayRange(int ps, int &lo, int &hi) {
     lo = 0;
-    hi = ps == PS_DENS ? 7 : (ps == PS_LOOP ? 32 : 100);
+    hi = ps == PS_DENS ? 7 : (ps == PS_LOOP ? 32 : (ps == PS_RANGE ? 24 : 100));
   }
   // Set a number setting to an absolute value.
   FLASHMEM void PlaySet(int t, int v) {
@@ -1152,10 +1134,11 @@ private:
       case PS_PROB:   L.prob   = (uint8_t)v; break;
       case PS_DRIFT:  L.drift  = (uint8_t)v; break;
       case PS_TIE:    L.tie    = (uint8_t)v; break;
+      case PS_RANGE:  L.range  = (uint8_t)v; break;
       case PS_SLIDE:  L.slew   = (uint8_t)v; break;
       case PS_REPEAT: L.repeat = (uint8_t)v; break;
       case PS_OCTJ:   L.octj   = (uint8_t)v; break;
-      case PS_ENERGY: case PS_CHAOS: case PS_SPACE: MacroSet(play_set - PS_ENERGY, t, v); break;
+      case PS_ENERGY: case PS_CHAOS: case PS_SPACE: case PS_FOCUS: MacroSet(play_set - PS_ENERGY, t, v); break;
       default: break;
     }
   }
@@ -1215,7 +1198,7 @@ private:
   }
   FLASHMEM void PlayTurn(int dir) {
     int8_t t[jf::kLanes]; const int n = PlayTargets(t);
-    if (play_set >= PS_ENERGY) dir *= kMacroStep;         // macros move 5 % a click
+    if (IsMacro(play_set)) dir *= kMacroStep;             // macros move 5 % a click
     if (PlayMulti() && play_set != PS_SEED && play_set != PS_XDROP) { if (n) PlayTurnAll(t, n, dir); return; }
     play_snap_ok = false;
     for (int k = 0; k < n; ++k) PlayEdit(t[k], dir);
@@ -1261,13 +1244,15 @@ private:
       else {
         const jf::LaneSettings &L = engine.lane[t];
         int max = 1;
+        const int mp = PlayMod(play_set);                 // v8.1: * = CV moves it on this lane (the knob
+        if (mp >= 0 && ((engine.modded[t] >> mp) & 1)) v.Add("*");   // value shows, as on the lane pages)
         switch (play_set) {
           case PS_SEED:
             if (L.lock) { v.Add("LOCKED"); break; }
             v.Add((int)L.seed);
             if (engine.SeedPending(t)) { v.Add(">"); v.Add((int)engine.TargetSeed(t)); }
             break;
-          case PS_DENS:  v.Add(PlayValue(play_set, t, max)); break;    // 0 sparsest .. 7 every step
+          case PS_DENS:  case PS_RANGE: v.Add(PlayValue(play_set, t, max)); break;   // plain numbers
           case PS_LOOP:  if (L.loop) v.Add((int)L.loop); else v.Add("OFF"); break;
           case PS_SLIDE: v.Add((int)L.slew); break;
           case PS_XDROP: v.Add(L.xdrop ? (engine.x_drop ? "OUT" : "ON") : "OFF"); break;
@@ -1351,6 +1336,25 @@ private:
     return p >= 0 && p < P_COUNT ? names[p] : "?";
   }
 
+  // Does the seed of leader l change anything right now? A 3PO pattern always uses it. A Euclid
+  // pattern places its hits without it, so there it only matters for Probability under 100, Tie
+  // above 0, Accent above 0 on a TRIG or GATE lane (both rolled on the hits), and the notes or
+  // values of a PITCH, RANDOM or SMOOTH lane that plays this pattern (the leader or a follower).
+  // Live values, so CV counts. When it is not used, the PATTERN page shows the seed as -- (it is
+  // kept, and still edits, rolls and saves).
+  FLASHMEM bool SeedUsed(int l) const {
+    const jf::LaneSettings &P = engine.eff[l];
+    if (P.src == jf::SRC_3PO || P.prob < 100 || P.tie) return true;   // a tie adds a step, on any type
+    for (int i = 0; i < jf::kLanes; ++i) {
+      if (engine.LeaderOf(i) != l) continue;
+      const jf::LaneSettings &L = engine.eff[i];
+      if (L.type != jf::TYPE_CV && P.accent) return true;   // accents only change TRIG and GATE levels
+      if (L.type == jf::TYPE_CV && (L.shape == jf::SHAPE_PITCH || L.shape == jf::SHAPE_RANDOM || L.shape == jf::SHAPE_SMOOTH_RANDOM))
+        return true;
+    }
+    return false;
+  }
+
   // one row: name on the left, value on the right, whole row inverted under the cursor
   FLASHMEM void DrawLaneParam(int idx, int p, int y) const {
     // a setting moved by CV shows its live value, marked with *
@@ -1384,6 +1388,10 @@ private:
         if (SeedEntry() && idx == cursor) {               // typing: all 5 digits, the one being set inverted
           v = ValText();
           for (uint32_t dp = 10000; dp; dp /= 10) v.Add((int)((seed_num / dp) % 10));
+          break;
+        }
+        if (!SeedUsed(lane_sel) && !engine.SeedPending(lane_sel) && !(EditMode() && idx == cursor)) {
+          v = ValText(); v.Add("--");                     // v8.1: nothing on this lane uses the seed now
           break;
         }
         v.Add((int)l.seed);
@@ -1594,9 +1602,13 @@ private:
       if (m.target == jf::kModTargetAll) gfxPrint("ALL "); else { gfxPrint("L"); gfxPrint(m.target); gfxPrint(" "); }
       gfxPrint(jf::kModInfo[m.param < jf::JM_COUNT ? m.param : 0].name);
       gfxPrint(" ");
-      gfxPrint(engine.KnobValue(l, m.param));
-      gfxPrint(">");
-      gfxPrint(engine.LiveValue(l, m.param));
+      if (m.param >= jf::JM_MACRO0) {                 // a macro (v8.1): how far CV pushes it now
+        gfxPrint("+"); gfxPrint(engine.LiveValue(l, m.param)); gfxPrint("%");
+      } else {
+        gfxPrint(engine.KnobValue(l, m.param));
+        gfxPrint(">");
+        gfxPrint(engine.LiveValue(l, m.param));
+      }
     }
     // the input in volts, to help patching
     const int tv = engine.cv_in[cv_sel] * 10 / 1536;
@@ -1834,6 +1846,10 @@ FLASHMEM void AppJansFreakout::GetIOConfig(OC::IOConfig &ioconfig) const {
   for (int i = 0; i < jf::kLanes; ++i) ioconfig.cv[i].set(kCvNames[i]);
   for (int i = 0; i < jf::kLanes; ++i)
     ioconfig.outputs[i].set_printf(OC::OUTPUT_MODE_PITCH, "Lane %d", i + 1);
+#ifdef JF_FX
+  ioconfig.digital_inputs[2].set("FX throw");
+  ioconfig.digital_inputs[3].set("FX repeat");
+#endif
 }
 
 void AppJansFreakout::DrawDebugInfo() const { }

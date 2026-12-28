@@ -27,7 +27,7 @@ struct Params {
   bool bypass = false;
   int drive = 0;        // dirt, 0..100. Only Morph() sets it
   int dark = 0;         // 0..1000: fizz off, low end up, darker echoes. Only Morph() sets it
-  int noise = 0;        // 0..1000: riser noise that follows the drums. Only Morph() sets it
+  int noise = 0;        // 0..1000: the LIFT noise riser (steady while drums play). Only Morph() sets it
   // Glitch() sets the rest (Morph() also uses stutter, for the LIFT roll)
   int crush = 0;        // 0..1000, 0 = off
   int crush_rate = 16;  // at full: hold each sample this many samples
@@ -67,9 +67,9 @@ inline void Clamp(Params &p) {
 
 // Morph: one position, -100..+100, that takes the settings from where you left them towards a
 // bigger sound. Below 0 is DARK (closes a low-pass, adds dirt and weight). Above 0 is LIFT:
-// opens a high-pass up to 70 %, then holds it and adds noise and drive, with a drum roll from
-// 80 %. Both add resonance, echo send and feedback, and never turn one of those down: a setting
-// already past the end value stays where it is. 0 returns the settings unchanged.
+// opens a high-pass up to 70 %, then holds it and adds drive, with a drum roll from 80 % and a
+// steady noise riser in the top 8 % (from 92 %). Both add resonance, echo send and feedback, and
+// never turn one of those down: a setting already past the end value stays where it is. 0 returns the settings unchanged.
 struct Flavour {
   int reso = 80, send = 80, feedback = 86;  // where each ends up at 100 %
   int echo_div = -1;                        // -1 keeps the FX page's echo time
@@ -125,7 +125,7 @@ inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) 
     p.level = base.level - base.level * DarkTrim(a) / 100000;
   } else {
     const int push = a > 800 ? (a - 800) * 5 : 0;          // 0..1000 over the top 30 %
-    p.noise = push;
+    p.noise = m >= 92 ? (m - 90) * 100 : 0;                // the riser: 200 at 92 % .. 1000 at 100 %
     if (base.drive < 45) p.drive = base.drive + (45 - base.drive) * push / 1000;
     p.level = base.level - base.level * push / 7000;
     if (m >= 80) {                                         // the roll, in beats
@@ -261,7 +261,8 @@ public:
     glide_ = 1.f - expf(-1.f / (0.120f * sr_));   // echo time bends like tape
     low_c_ = 1.f - expf(-6.2831853f * 150.f / sr_);
     lp_c_ = 1.f - expf(-6.2831853f * 3500.f / sr_);
-    noise_fall_ = 1.f - 1.f / (0.400f * sr_);
+    noise_fall_ = 1.f - 1.f / (0.300f * sr_);
+    noise_hold_len_ = (int)(0.600f * sr_);
     Reset();
   }
 
@@ -277,7 +278,7 @@ public:
     k_ = 0.f; r_ = 0.f; drive_ = 0.f; crush_ = 0.f; env_ = 0.f; since_hit_ = kNoHit; anchored_ = false; lock_ = -1;
     ResetCrush();
     ResetDark();
-    dark_ = 0.f; noise_ = 0.f; noise_amp_ = 0.f; noise_lp_[0] = noise_lp_[1] = 0.f;
+    dark_ = 0.f; noise_ = 0.f; noise_amp_ = 0.f; noise_hold_ = 0; noise_lp_[0] = noise_lp_[1] = 0.f;
     level_ = 1.f; wet_ = 0.f; on_ = 1.f; highpass_ = false;
     send_ = 0.f; elevel_ = 0.f; fb_ = 0.f; knee_ = 0.f; delay_ = 0.f; hp_ = lp_ = 0.f;
     echo_w_ = rep_w_ = 0; filled_ = 0; rep_mix_ = 0.f; looping_ = false;
@@ -534,9 +535,14 @@ public:
           }
         }
 
-        // ---- LIFT noise: swells with the push, follows the drums, silent when they are ----
+        // ---- LIFT noise: a steady riser while the drums play, silent when they stop ----
+        // The level holds at the loudest recent hit as long as hits keep coming (each hit of at
+        // least 30 % of it restarts a 0.6 s hold), so it does not pump with the drums or the roll;
+        // 0.6 s after the last hit it fades out (0.3 s).
         if (noise_ > 0.f) {
+          if (peak > noise_amp_ * 0.3f) noise_hold_ = noise_hold_len_;
           if (peak > noise_amp_) noise_amp_ += (peak - noise_amp_) * fast_;
+          else if (noise_hold_ > 0) --noise_hold_;
           else noise_amp_ *= noise_fall_;
           if (noise_amp_ < 1e-5f) noise_amp_ = 0.f;
           const float amp = 0.22f * noise_ * noise_ * noise_amp_;
@@ -602,6 +608,7 @@ private:
   float drive_ = 0.f;
   float dark_ = 0.f, fizz_[2] = {0, 0}, low_[2] = {0, 0};
   float noise_ = 0.f, noise_amp_ = 0.f, noise_fall_ = 1.f, noise_lp_[2] = {0, 0};
+  int noise_hold_ = 0, noise_hold_len_ = 0;   // samples left / length of the noise level hold
   uint32_t seed_ = 0x2545f491u;
   float crush_ = 0.f, phase_ = 1.f, held_[2] = {0, 0}, cr1_[2] = {0, 0}, cr2_[2] = {0, 0};
   float cl1_[2] = {0, 0}, cl2_[2] = {0, 0};      // CRUSH low-pass

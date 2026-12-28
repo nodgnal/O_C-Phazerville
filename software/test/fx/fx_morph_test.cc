@@ -2,7 +2,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+#define private public   // the noise level test reads the core's envelope
 #include "fx/FX_DSP.h"
+#undef private
 static int bad = 0;
 static void Check(bool ok, const char *what) { printf("%-4s %s\n", ok ? "ok" : "FAIL", what); if (!ok) ++bad; }
 int main() {
@@ -17,6 +19,8 @@ int main() {
   const fx::Params q = fx::Morph(d, 70);
   Check(q.filter == 68 && q.noise == 0 && q.drive == 0 && q.level == 100 && fx::Morph(d, 40).filter == 51,
         "LIFT: filter arrives at 70 %, the push comes after");
+  Check(fx::Morph(d, 90).noise == 0 && fx::Morph(d, 92).noise == 200 && fx::Morph(d, 96).noise == 600
+        && fx::Morph(d, 100).noise == 1000 && fx::Morph(d, 90).drive > 0, "noise riser only in the top 8 %% (92-100), drive from 70");
   Check(fx::Morph(d, 78).stutter == 0.f && fx::Morph(d, 80).stutter == 0.5f && fx::Morph(d, 90).stutter == 0.25f
         && fx::Morph(d, 98).stutter == 0.125f, "roll: 1/8 at 80, 1/16 at 90, 1/32 at 98");
   Check(fx::Glitch(fx::Morph(d, 100), 12).stutter == 1.f && fx::Glitch(fx::Morph(d, 100), -100).stutter == 0.125f,
@@ -166,6 +170,29 @@ int main() {
     run(78, 2000, false);
     for (int i = 0; i < 128; ++i) silent = fmaxf(silent, fabsf(l[i]));
     Check(silent < 1e-4f, "no drums, no noise");
+  }
+  // the riser is steady: with drum hits every half second (roll taken out, so only the riser is
+  // measured) the noise level stays flat between hits, and it fades out after the drums stop
+  {
+    auto drum = [&](long n) { const float t = (float)(n % (long)(sr / 2)) / sr; return 0.8f * expf(-t * 25.f) * sinf(6.2831853f * 180.f * t + 1.2f); };
+    fx::Core core; core.Init(sr); core.Reset();
+    fx::Live live; live.throwing = live.repeating = false; live.beat_s = 0.5f;
+    fx::Params p100 = fx::Morph(d, 100); p100.stutter = 0.f;   // no roll: only the riser
+    float l[128], r[128]; long n = 0; float lo = 1e9f, hi = 0.f;
+    for (int blk = 0; blk < 3000; ++blk) {
+      for (int i = 0; i < 128; ++i, ++n) l[i] = r[i] = drum(n);
+      core.Process(l, r, 128, p100, live);
+      if (blk > 1500) { lo = fminf(lo, core.noise_amp_); hi = fmaxf(hi, core.noise_amp_); }
+    }
+    printf("     noise level between hits: %.4f .. %.4f\n", lo, hi);
+    Check(lo > 0.9f * hi && hi > 0.5f, "riser level steady while the drums play (no pumping)");
+    float after = 1.f; long stop_n = n;
+    for (int blk = 0; blk < 1200; ++blk) {
+      for (int i = 0; i < 128; ++i, ++n) l[i] = r[i] = 0.f;
+      core.Process(l, r, 128, p100, live);
+      if (n - stop_n > (long)(3.0f * sr)) after = fminf(after, core.noise_amp_);
+    }
+    Check(after < 1e-4f, "riser fades out within 3 s of the drums stopping");
   }
   {
     auto render = [&](bool moved, float *last) {
