@@ -91,6 +91,25 @@ int main() {
     level = level && fabsf(fx::Dirt(v, 6.f)) <= 1.f;
   }
   Check(same && level && fabsf(fx::Dirt(0.5f, 6.f) - 0.5f) < 1e-6f, "dirt: off is exact, never over, half scale holds");
+  // Y drop and back while echoes run: the echo must not tick when the old sound comes round
+  {
+    fx::Core core; core.Init(sr);
+    core.SetBuffers(echo.data(), (int)echo.size(), rep.data(), (int)rep.size() / 2);
+    core.Reset();
+    fx::Live live; live.throwing = live.repeating = false; live.beat_s = 0.5f;
+    float l[128], r[128], p1 = 0.f, p2 = 0.f, corner = 0.f; long n = 0;
+    for (int blk = 0; blk < 1500; ++blk) {
+      const int m = blk < 600 || (blk / 100) % 2 == 0 ? 100 : 0;
+      for (int i = 0; i < 128; ++i, ++n) l[i] = r[i] = 0.5f * sinf(6.2831853f * 90.f * n / sr);
+      core.Process(l, r, 128, fx::Morph(d, -m), live);
+      for (int i = 0; i < 128; ++i) {
+        const float c = fabsf(l[i] - 2.f * p1 + p2); p2 = p1; p1 = l[i];
+        if (blk > 2 && c > corner) corner = c;
+      }
+    }
+    printf("     drop and back with echo, sharpest corner %.4f\n", corner);
+    Check(corner < 0.02f, "no tick in the echoes");
+  }
   // out to DARK 100 % and back: the audio ends up identical to never having moved
   {
     auto render = [&](bool moved, float *last) {

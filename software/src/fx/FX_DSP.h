@@ -168,7 +168,7 @@ public:
   void Reset() {
     for (int c = 0; c < 2; ++c) ic1_[c] = ic2_[c] = 0.f;
     k_ = 0.f; r_ = 0.f; drive_ = 0.f; level_ = 1.f; wet_ = 0.f; on_ = 1.f; highpass_ = false;
-    send_ = 0.f; elevel_ = 0.f; knee_ = 0.f; delay_ = 0.f; hp_ = lp_ = 0.f;
+    send_ = 0.f; elevel_ = 0.f; fb_ = 0.f; knee_ = 0.f; delay_ = 0.f; hp_ = lp_ = 0.f;
     echo_w_ = rep_w_ = 0; filled_ = 0; rep_mix_ = 0.f; looping_ = false;
     if (echo_) memset(echo_, 0, echo_len_ * sizeof(int16_t));
     if (rep_) memset(rep_, 0, rep_frames_ * 2 * sizeof(int16_t));
@@ -184,7 +184,7 @@ public:
     const float on_t = p.bypass ? 0.f : 1.f;
     const float send_t = live.throwing ? 1.f : p.send * 0.01f;
     const float elevel_t = p.echo_level * 0.01f;
-    const float fb = p.feedback * 0.01f;
+    const float fb_t = p.feedback * 0.01f;
 
     float delay_t = 0.f;
     if (echo_) delay_t = (float)FitSamples(live.beat_s * kEchoBeats[p.echo_div], sr_, echo_len_ - 4);
@@ -237,6 +237,7 @@ public:
         Glide(on_, on_t);
         Glide(send_, send_t);
         Glide(elevel_, elevel_t);
+        Glide(fb_, fb_t);   // a jump here would come back later as a tick in the echo
 
         const float raw[2] = { l[i], p.mono ? l[i] : r[i] };
         float x[2] = { raw[0], raw[1] };
@@ -305,7 +306,7 @@ public:
 
           hp_ += (e - hp_) * hp_c_;                // thin the lows of each repeat
           lp_ += ((e - hp_) - lp_) * lp_c_;        // and soften the highs
-          const float back = lp_ * fb + (y[0] + y[1]) * 0.5f * send_;
+          const float back = lp_ * fb_ + (y[0] + y[1]) * 0.5f * send_;
           echo_[echo_w_] = Pack16(SoftKnee(back));
           if (++echo_w_ >= echo_len_) echo_w_ = 0;
 
@@ -364,7 +365,7 @@ private:
 
   int16_t *echo_ = nullptr, *rep_ = nullptr;
   int echo_len_ = 0, rep_frames_ = 0, echo_w_ = 0, rep_w_ = 0;
-  float send_ = 0.f, elevel_ = 0.f, knee_ = 0.f, delay_ = 0.f, hp_ = 0.f, lp_ = 0.f;
+  float send_ = 0.f, elevel_ = 0.f, fb_ = 0.f, knee_ = 0.f, delay_ = 0.f, hp_ = 0.f, lp_ = 0.f;
   int filled_ = 0, loop_end_ = 0, loop_len_ = 0, loop_max_ = 0, loop_pos_ = 0;
   float rep_mix_ = 0.f;
   bool loop_rev_ = false;
