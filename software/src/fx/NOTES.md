@@ -1,7 +1,10 @@
 # Freakout FX - effects inside Jan's Freakout
 
-On Jan's 8.0. Flag ENABLE_APP_FREAKOUT_FX (on in the T41 builds). The FX page is last in the
-A/B list (after GLOBAL), so from PLAY one press of A (up) opens it, and one press of B returns.
+Part of Jan's Freakout since 8.0 (one branch, beta-freakout, from 8.1). Flag ENABLE_APP_FREAKOUT_FX,
+on in custom_T41_flags: the T41 and T41_audio images have FX, T41_MTP does not. The FX page is
+last in the A/B list (after GLOBAL), so from PLAY one press of A (up) opens it, and one press of
+B returns. A short guide for players is docs/nodgnal/JansFreakout-v8.1-FX-quick-start.pdf;
+the full description is the Freakout FX chapter of the Jan's manual.
 
 The sequencer keeps running on this page. Echo and repeat follow Jan's tempo (BPM, or the
 external clock on trigger 1).
@@ -42,9 +45,10 @@ Morph FX is the last setting on the left knob (one click anticlockwise from Seed
 
 DARK closes a low-pass (to about 95 Hz), adds dirt, takes the fizz off it, pushes the low end
 and darkens the echoes; its level is trimmed so it stays about as loud as CLEAN. LIFT
-opens a high-pass up to about 1 kHz at 70 % and holds it there. From 70 % noise swells underneath (it follows the drums,
-so silence stays silent) with some drive, and from 80 % the last drum hit rolls: 1/8, then 1/16
-at 90 %, 1/32 at 98 %. STUTTER overrides the roll. Both sides add resonance, echo send and
+opens a high-pass up to about 1 kHz at 70 % and holds it there. From 70 % some drive comes in,
+from 80 % the last drum hit rolls (1/8, then 1/16 at 90 %, 1/32 at 98 %), and in the top 8 %
+(from 92 %) a noise riser rises in level and pitch. The riser is steady while the drums play (it
+does not pump with the hits or the roll) and fades out about 1 s after they stop. STUTTER overrides the roll. Both sides add resonance, echo send and
 feedback, starting from the FX page settings. The first 40 % of each side covers 60 % of the
 change; the other 60 % of the fader is the fine part. DARK holds the resonance back a little
 around 85 % and gives it all at 100 %. CLEAN is exactly the FX page settings, random or
@@ -89,10 +93,10 @@ the buffer is halved so it stays in time (without PSRAM: 1/4 at 80 BPM or slower
   brought T41_audio back over the 20,000 byte RAM1 floor.
 
 ## Status
-Computer tests pass (test/fx). Both audio builds compile and link with gcc 13 outside PlatformIO;
+Computer tests pass (software/test/fx, 5 suites, also under ASan/UBSan). Both audio builds compile and link with gcc 13 outside PlatformIO;
 MTP is only built on the user's PC. The FX page with the MONO L start-up has been built there
 (RAM1 check cleared) and run on the module, and so have STUTTER and LIFT. Not yet heard on the
-module: the DARK level trim and the CRUSH low-pass and echo.
+module: the DARK level trim, the CRUSH low-pass and echo, and the steady top-8 % riser (v8.1).
 
 ## Test on the module
 1. Back up presets; keep your current firmware file.
@@ -107,8 +111,8 @@ module: the DARK level trim and the CRUSH low-pass and echo.
 10. External clock on trigger 1: echo follows it.
 11. Gates on triggers 3 and 4 work from the PLAY page.
 12. Screen says NO MEM? Note it and stop.
-13. PLAY, one click anticlockwise: Morph FX. DARK gets deep and heavy. LIFT thins up to 70 %, then
-    noise, then the roll from 80 %. Left press locks, right press randomises, right hold goes
+13. PLAY, one click anticlockwise: Morph FX. DARK gets deep and heavy. LIFT thins up to 70 %, the
+    roll from 80 %, then the steady noise riser from 92 % (no pumping). Left press locks, right press randomises, right hold goes
     back, Y: clean, Y: back.
 14. DARK from 50 to 100 % sits about level with CLEAN. Compare LIFT 100 %; watch for CLP.
 15. Sweep fast through CLEAN after a random press: no bang as the echo time changes.
