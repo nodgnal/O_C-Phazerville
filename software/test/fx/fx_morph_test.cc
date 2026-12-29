@@ -13,17 +13,39 @@ int main() {
   Check(z.filter == d.filter && z.reso == d.reso && z.send == d.send && z.feedback == d.feedback, "0 % changes nothing");
   const fx::Params a = fx::Morph(d, -100), b = fx::Morph(d, 100);
   Check(a.filter == -92 && a.send == 80 && a.feedback == 86 && a.reso == 80 && a.drive == 100 && a.dark == 1000
-        && a.noise == 0 && a.stutter == 0.f && a.level == 33, "DARK at 100 %");
-  Check(b.filter == 68 && b.send == 80 && b.feedback == 86 && b.reso == 80 && b.drive == 45 && b.noise == 1000
-        && b.dark == 0 && b.stutter == 0.125f && b.level == 86, "LIFT at 100 %");
+        && a.noise == 0 && a.stutter == 0.f && a.level == 41, "DARK at 100 %");
+  Check(b.filter == 68 && b.send == 80 && b.feedback == 86 && b.reso == 88 && b.drive == 45 && b.noise == 480
+        && b.dark == 0 && b.stutter == 0.25f && b.level == 90, "LIFT at 100 %");
   const fx::Params q = fx::Morph(d, 70);
   Check(q.filter == 68 && q.noise == 0 && q.drive == 0 && q.level == 100 && fx::Morph(d, 40).filter == 51,
         "LIFT: filter arrives at 70 %, the push comes after");
-  Check(fx::Morph(d, 90).noise == 0 && fx::Morph(d, 92).noise == 200 && fx::Morph(d, 96).noise == 600
-        && fx::Morph(d, 100).noise == 1000 && fx::Morph(d, 90).drive > 0, "noise riser only in the top 8 %% (92-100), drive from 70");
+  Check(fx::Morph(d, 78).noise == 0 && fx::Morph(d, 80).noise == 20 && fx::Morph(d, 90).noise == 120
+        && fx::Morph(d, 96).noise == 240 && fx::Morph(d, 100).noise == 480 && fx::Morph(d, 90).drive > 0,
+        "noise riser from 80 %% (v8.2 tuning), drive from 70");
   Check(fx::Morph(d, 78).stutter == 0.f && fx::Morph(d, 80).stutter == 0.5f && fx::Morph(d, 90).stutter == 0.25f
-        && fx::Morph(d, 98).stutter == 0.125f, "roll: 1/8 at 80, 1/16 at 90, 1/32 at 98");
-  Check(fx::Glitch(fx::Morph(d, 100), 12).stutter == 1.f && fx::Glitch(fx::Morph(d, 100), -100).stutter == 0.125f,
+        && fx::Morph(d, 96).stutter == 0.125f && fx::Morph(d, 98).stutter == 0.125f && fx::Morph(d, 100).stutter == 0.25f,
+        "roll: 1/8 at 80, 1/16 at 90, 1/32 at 96-98, 1/16 at 100 (v8.2 tuning)");
+  {   // every click 70-100 % against the user's tuning sheet (FX page defaults)
+    static const int dl[16] = { 49, 48, 46, 45, 44, 43, 43, 43, 43, 43, 43, 42, 42, 42, 41, 41 };
+    static const int dr[16] = { 58, 59, 60, 60, 61, 62, 62, 63, 65, 67, 69, 72, 74, 75, 77, 80 };
+    static const int lr[16] = { 64, 65, 66, 67, 68, 72, 74, 76, 76, 78, 80, 82, 82, 84, 86, 88 };
+    static const int ln[16] = { 0, 0, 0, 0, 0, 20, 40, 60, 80, 100, 120, 140, 160, 240, 320, 480 };
+    static const int ll[16] = { 100, 100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 90, 90, 90, 90 };
+    static const int lf[16] = { 78, 78, 79, 79, 80, 81, 81, 82, 82, 83, 83, 84, 84, 85, 85, 86 };
+    static const int ls[16] = { 64, 65, 66, 67, 68, 69, 70, 71, 73, 74, 75, 76, 77, 78, 79, 80 };
+    static const int dd[16] = { 80, 81, 83, 84, 85, 87, 88, 89, 91, 92, 93, 95, 96, 97, 99, 100 };
+    bool sheet = true;
+    for (int i = 0; i < 16; ++i) {
+      const fx::Params k = fx::Morph(d, -(70 + 2 * i)), u = fx::Morph(d, 70 + 2 * i);
+      sheet = sheet && k.level == dl[i] && k.reso == dr[i] && k.drive == dd[i] && u.reso == lr[i] && u.noise == ln[i]
+                    && u.level == ll[i] && u.feedback == lf[i] && u.send == ls[i] && k.send == ls[i];
+    }
+    Check(sheet, "every click 70-100 % matches the tuning sheet");
+    fx::Params half; half.level = 50;
+    Check(fx::Morph(half, -100).level == 20 && fx::Morph(half, 100).level == 45 && fx::Morph(d, 71).noise == fx::Morph(d, 70).noise,
+          "tuned levels follow the FX page Level; an odd position uses the click below");
+  }
+  Check(fx::Glitch(fx::Morph(d, 100), 12).stutter == 1.f && fx::Glitch(fx::Morph(d, 100), -100).stutter == 0.25f,
         "STUTTER overrides the roll, CRUSH keeps it");
   fx::Params hot; hot.filter = -95; hot.feedback = 95; hot.send = 80; hot.reso = 90;
   const fx::Params h = fx::Morph(hot, -100);
@@ -163,7 +185,7 @@ int main() {
     };
     run(0, 600, true);
     run(100, 700, true);
-    Check(core.looping() && core.loop_length() == fx::FitSamples(0.0625f, sr, (int)rep.size() / 2), "roll is running at 100 %");
+    Check(core.looping() && core.loop_length() == fx::FitSamples(0.125f, sr, (int)rep.size() / 2), "roll is running at 100 %");
     run(76, 100, true);
     Check(!core.looping() && peak <= 1.f, "below 80 % the drums come back");
     run(100, 200, false); run(78, 100, false);

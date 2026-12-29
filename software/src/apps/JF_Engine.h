@@ -155,7 +155,15 @@ struct ModSlot {
   uint8_t param = JM_DENSITY;
   int8_t atten = 20;             // -40..40, units of 5 %  (20 = 100 %, negative inverts)
   int8_t offset = 0;             // -20..20, units of 5 %  of full scale (+-5 V)
+  // v8.2 lane patching: where the input reads from. 0 = its own jack (the default), 1..8 = jack
+  // IN1..IN8, 9..16 = lane L1..L8's output (as if patched by cable, read one tick late).
+  uint8_t src = 0;
 };
+static constexpr int kModSources = 2 * kLanes;   // the SR list: IN1..IN8, then L1..L8
+// SR list position (0..15) of slot s's source, and back. The slot's own jack is stored as 0, so a
+// plain ModSlot() always reads its own jack.
+inline int SourceIndex(const ModSlot &m, int s) { return m.src == 0 || m.src > kModSources ? s : m.src - 1; }
+inline uint8_t SourceCode(int k, int s) { return k == s ? 0 : (uint8_t)(k + 1); }
 
 // ---------------------------------------------------------------- ratios
 struct Ratio { uint16_t num, den; };
@@ -313,7 +321,7 @@ class Engine {
  public:
   LaneSettings lane[kLanes];
   LaneState st[kLanes];
-  int32_t out[kLanes];           // raw output, 1536 per volt
+  int32_t out[kLanes] = {0};     // raw output, 1536 per volt
 
   // transport
   int bpm10 = 1200;
@@ -348,6 +356,15 @@ class Engine {
   int32_t cv_in[kLanes] = {0};   // raw CV, 1536 per volt, set by the wrapper every tick
   uint32_t modded[kLanes] = {0}; // bit p set = setting p of this lane is moved by CV (for the display)
   uint8_t cv_macro[kLanes][MC_COUNT] = {};   // v8.1: each macro's CV amount on each lane, 0..100 (display)
+
+  // What input s reads now, raw (1536 per volt): a jack, or a lane's output from the last tick.
+  // A muted or X-dropped lane reads 0 V, so muting a lane silences its routing too.
+  int32_t SourceRaw(int s) const {
+    const int k = SourceIndex(mod[s], s);
+    if (k < kLanes) return cv_in[k];
+    const int l = k - kLanes;
+    return (lane[l].mute || XOut(l)) ? 0 : out[l];
+  }
 
   // For the display: the knob value and the live (modulated) value of one setting.
   // A macro has no knob value in the engine (the PLAY page writes the settings themselves), so for a
@@ -409,7 +426,7 @@ class Engine {
     for (int s = 0; s < kLanes; ++s) {
       const ModSlot &m = mod[s];
       if (m.target == 0 || m.target > kModTargetAll || m.param >= JM_COUNT) continue;
-      cv_f_[s] += ((float)cv_in[s] - cv_f_[s]) * 0.25f;        // smooth ADC noise
+      cv_f_[s] += ((float)SourceRaw(s) - cv_f_[s]) * 0.25f;    // smooth ADC noise
       float u = cv_f_[s] / (5.0f * (float)raw_per_volt) * (float)m.atten * 0.05f + (float)m.offset * 0.05f;
       if (u > 1.0f) u = 1.0f;
       if (u < -1.0f) u = -1.0f;

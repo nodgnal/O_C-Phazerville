@@ -5,6 +5,12 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#ifdef ARDUINO
+#include <avr/pgmspace.h>
+#define FX_FLASH PROGMEM   // Teensy 4: keeps the tables in flash, not RAM1
+#else
+#define FX_FLASH
+#endif
 
 namespace fx {
 
@@ -35,6 +41,10 @@ struct Params {
   int crush_reso = 75;  // squelch resonance at full
   float stutter = 0.f;  // loop length in beats, 0 = off
   bool stutter_rev = false;
+  // Chop() sets these (v8.2): PING-PONG or JUMP step, 0 = off, 1..4
+  int chop_pong = 0;
+  int chop_jump = 0;
+  uint32_t chop_seed = 1;
 };
 
 // What changes from moment to moment: gates and tempo.
@@ -63,13 +73,16 @@ inline void Clamp(Params &p) {
   p.crush_bits = ClampI(p.crush_bits, 3, 16);
   p.crush_reso = ClampI(p.crush_reso, 0, 90);
   if (!(p.stutter > 0.f)) p.stutter = 0.f;
+  p.chop_pong = ClampI(p.chop_pong, 0, 4);
+  p.chop_jump = ClampI(p.chop_jump, 0, 4);
 }
 
 // Morph: one position, -100..+100, that takes the settings from where you left them towards a
 // bigger sound. Below 0 is DARK (closes a low-pass, adds dirt and weight). Above 0 is LIFT:
 // opens a high-pass up to 70 %, then holds it and adds drive, with a drum roll from 80 % and a
-// steady noise riser in the top 8 % (from 92 %). Both add resonance, echo send and feedback, and
-// never turn one of those down: a setting already past the end value stays where it is. 0 returns the settings unchanged.
+// steady noise riser from 80 %. Both add resonance, echo send and feedback, and never turn one
+// of those down: a setting already past the end value stays where it is. 0 returns the settings
+// unchanged. From 70 % on, each fader click takes some values from the tuned tables below.
 struct Flavour {
   int reso = 80, send = 80, feedback = 86;  // where each ends up at 100 %
   int echo_div = -1;                        // -1 keeps the FX page's echo time
@@ -90,6 +103,19 @@ inline int MorphStep(int pos, int dir) {
 
 // How much DARK takes off the level, in thousandths of a percent, so that the added weight and
 // resonance don't make it louder than clean. a = 0..1000.
+// The top 30 %, tuned by ear on the module (v8.2, the user's Morph tuning sheet): one entry per
+// fader click from 70 to 100 % (2 % a click; an odd position uses the click below). The level
+// tables are % of the FX page Level, the reso tables are added to the curve's resonance, the
+// noise is the riser (0..1000) and the roll is 0 off, 1 = 1/8, 2 = 1/16, 3 = 1/32 notes. At the
+// FX page defaults these give exactly the values on the sheet.
+constexpr int kTopFrom = 70, kTopClicks = 16;
+static const int8_t kDarkLevel[kTopClicks] FX_FLASH = { 49, 48, 46, 45, 44, 43, 43, 43, 43, 43, 43, 42, 42, 42, 41, 41 };
+static const int8_t kDarkReso[kTopClicks] FX_FLASH  = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0 };
+static const int8_t kLiftLevel[kTopClicks] FX_FLASH = { 100, 100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 90, 90, 90, 90 };
+static const int8_t kLiftReso[kTopClicks] FX_FLASH  = { 0, 0, 0, 0, 0, 3, 4, 5, 3, 4, 5, 6, 5, 6, 7, 8 };
+static const int16_t kLiftNoise[kTopClicks] FX_FLASH = { 0, 0, 0, 0, 0, 20, 40, 60, 80, 100, 120, 140, 160, 240, 320, 480 };
+static const int8_t kLiftRoll[kTopClicks] FX_FLASH  = { 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 3, 3, 2 };
+
 inline int DarkTrim(int a) {
   if (a <= 600) return a * 55;
   return a <= 900 ? 33000 + (a - 600) * 93 : 60900 + (a - 900) * 65;
@@ -125,12 +151,22 @@ inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) 
     p.level = base.level - base.level * DarkTrim(a) / 100000;
   } else {
     const int push = a > 800 ? (a - 800) * 5 : 0;          // 0..1000 over the top 30 %
-    p.noise = m >= 92 ? (m - 90) * 100 : 0;                // the riser: 200 at 92 % .. 1000 at 100 %
     if (base.drive < 45) p.drive = base.drive + (45 - base.drive) * push / 1000;
     p.level = base.level - base.level * push / 7000;
-    if (m >= 80) {                                         // the roll, in beats
-      p.stutter = m >= 98 ? 0.125f : (m >= 90 ? 0.25f : 0.5f);
-      p.stutter_rev = false;
+  }
+  if (m >= kTopFrom) {                                     // the tuned top: one entry per click
+    const int i = (m - kTopFrom) / 2;
+    if (!lift) {
+      p.reso = ClampI(p.reso + kDarkReso[i], 0, 100);
+      p.level = base.level * kDarkLevel[i] / 100;
+    } else {
+      p.reso = ClampI(p.reso + kLiftReso[i], 0, 100);
+      p.level = base.level * kLiftLevel[i] / 100;
+      p.noise = kLiftNoise[i];
+      if (kLiftRoll[i]) {                                  // the roll, in beats
+        p.stutter = kLiftRoll[i] == 1 ? 0.5f : (kLiftRoll[i] == 2 ? 0.25f : 0.125f);
+        p.stutter_rev = false;
+      }
     }
   }
   if (fl.echo_div >= 0) p.echo_div = fl.echo_div;
@@ -140,7 +176,8 @@ inline Params Morph(const Params &base, int pos, const Flavour &fl = Flavour()) 
 // Glitch: the second set of Morph positions, stacked on top of the first. Below 0 is CRUSH
 // (fewer samples and bits, then a resonant squelch that opens on each hit; darker from 65 %,
 // with echo from 80 %), above 0 is STUTTER: loops the last drum hit at 1/4, 1/8, 1/16, 1/32
-// notes, then back up in reverse from halfway.
+// notes up to halfway, then reverse: 1/8, 1/4, 1/2 and one bar (v8.2). R1/8 and R1/4 hold the hit;
+// R1/2 and R1 bar reverse the newest audio at once (the bar up to the moment the loop began).
 struct Grit {
   int rate = 16, bits = 5, reso = 75;
   bool triplet = false;
@@ -150,12 +187,18 @@ struct Grit {
 constexpr int kStutterSteps = 8;
 constexpr int kStutterAt[kStutterSteps + 1] = { 0, 12, 25, 38, 50, 62, 75, 88, 100 };
 
-// Which step a position plays: 0 none, 1-4 = 1/4 to 1/32, 5-8 = 1/32 to 1/4 reversed.
+// Which step a position plays: 0 none, 1-4 = 1/4 to 1/32, 5-8 = R1/8 to R1 bar.
 inline int StutterZone(int m) {
   if (m <= 0) return 0;
   int z = 1;
   while (z < kStutterSteps && m > kStutterAt[z]) ++z;
   return z;
+}
+
+// Loop length of a STUTTER step in beats (a quarter note = 1 beat, a bar = 4).
+inline float StutterBeats(int z) {
+  static const float kBeats[kStutterSteps + 1] = { 0.f, 1.f, 0.5f, 0.25f, 0.125f, 0.5f, 1.f, 2.f, 4.f };
+  return kBeats[ClampI(z, 0, kStutterSteps)];
 }
 
 // One click on the Glitch set: STUTTER jumps from step to step, CRUSH moves like Morph FX.
@@ -177,11 +220,37 @@ inline Params Glitch(Params p, int pos, const Grit &g = Grit()) {
       if (p.feedback < 65) p.feedback += (65 - p.feedback) * push / 1000;
     }
   } else {
-    static const float kBeats[kStutterSteps + 1] = { 0.f, 1.f, 0.5f, 0.25f, 0.125f, 0.125f, 0.25f, 0.5f, 1.f };
-    const int z = StutterZone(m);
-    p.stutter = kBeats[z] * (g.triplet ? 2.f / 3.f : 1.f);
-    p.stutter_rev = z > kStutterSteps / 2;
+    p.stutter = StutterBeats(StutterZone(m)) * (g.triplet ? 2.f / 3.f : 1.f);
+    p.stutter_rev = StutterZone(m) > kStutterSteps / 2;
   }
+  return p;
+}
+
+// Chop (v8.2): the third set, stacked on the other two. Each side has four steps, one click each.
+// Below 0 is PING-PONG: every repeat of the loop turns round (forward, reverse, forward ...).
+// Above 0 is JUMP: at each seam the loop may jump to another length (1/4, 1/8, 1/16 or 1/32) and
+// direction, always starting on its own grid; the step is the chance a seam jumps (25 to 100 %).
+// With STUTTER on (Glitch FX), Chop shapes STUTTER's loop; with STUTTER clean it holds the last
+// hit itself: PING-PONG at 1/4, 1/8, 1/16, 1/32 by step, JUMP from 1/8.
+constexpr int kChopSteps = 4;
+constexpr int kChopAt[kChopSteps + 1] = { 0, 25, 50, 75, 100 };
+inline int ChopZone(int pos) {
+  const int m = pos < 0 ? -pos : pos;
+  if (m == 0) return 0;
+  int z = 1;
+  while (z < kChopSteps && m > kChopAt[z]) ++z;
+  return z;
+}
+inline int ChopStep(int pos, int dir) {
+  const int z = ClampI((pos < 0 ? -ChopZone(pos) : ChopZone(pos)) + (dir > 0 ? 1 : -1), -kChopSteps, kChopSteps);
+  return z < 0 ? -kChopAt[-z] : kChopAt[z];
+}
+struct ChopStyle { uint32_t seed = 1; };
+inline Params Chop(Params p, int pos, const ChopStyle &c = ChopStyle()) {
+  const int z = ChopZone(pos);
+  if (z == 0) return p;
+  if (pos < 0) p.chop_pong = z; else p.chop_jump = z;
+  p.chop_seed = c.seed;
   return p;
 }
 
@@ -302,12 +371,23 @@ public:
     if (echo_) delay_t = (float)FitSamples(live.beat_s * kEchoBeats[p.echo_div], sr_, echo_len_ - 4);
     if (delay_ == 0.f) delay_ = delay_t;
 
-    // the repeat gate wins over STUTTER
+    // the repeat gate wins over STUTTER and Chop. Chop on its own holds the hit like STUTTER;
+    // with STUTTER on it only shapes STUTTER's loop. Its lengths are whole 1/32 notes (unit_), so
+    // a JUMP always lands on its own grid.
     const bool stutter = !live.repeating && p.stutter > 0.f;
-    const bool want_loop = live.repeating || stutter;
-    const float beats = stutter ? p.stutter : kRepeatBeats[p.repeat_div];
-    const bool rev = stutter ? p.stutter_rev : p.reverse;
-    const int rep_want = rep_ ? FitSamples(live.beat_s * beats, sr_, rep_frames_) : 0;
+    const bool chop = !live.repeating && (p.chop_pong || p.chop_jump);
+    const bool want_loop = live.repeating || stutter || chop;
+    const int unit = rep_ ? FitSamples(live.beat_s * 0.125f, sr_, rep_frames_ / 8) : 0;
+    const bool rev = stutter ? p.stutter_rev : (chop ? false : p.reverse);
+    int rep_want = 0;
+    if (rep_) {
+      if (!stutter && !chop) rep_want = FitSamples(live.beat_s * kRepeatBeats[p.repeat_div], sr_, rep_frames_);
+      else if (stutter) rep_want = FitSamples(live.beat_s * p.stutter, sr_, rep_frames_);
+      else if (chop) rep_want = unit * (p.chop_pong ? (16 >> p.chop_pong) : 4);   // 1/4 .. 1/32, JUMP from 1/8
+    }
+    // R1/2 and R1 bar reverse the newest audio; everything else on STUTTER or Chop holds the hit
+    const bool long_grab = stutter && p.stutter > 1.01f;
+    const bool grab_hit = (stutter || chop) && !long_grab;
     const float env_fall = 1.f - 1.f / (0.030f * sr_);
     const int hit_gap = (int)(0.050f * sr_);
 
@@ -386,19 +466,23 @@ public:
       // hit, so later hits don't move it, and starts as soon as there is one loop's worth after
       // it; with no recent hit it takes the newest audio.
       const int beat_len = rep_ ? FitSamples(live.beat_s, sr_, rep_frames_) : 0;
-      if (!stutter) lock_ = -1;
+      if (!grab_hit) lock_ = -1;
       if (rep_ && want_loop && !looping_ && rep_mix_ == 0.f) {
-        if (stutter && lock_ < 0 && since_hit_ + kPreHit <= filled_) lock_ = since_hit_ + kPreHit;
-        if (lock_ >= 0 ? lock_ >= rep_want : filled_ >= rep_want) {
+        if (grab_hit && lock_ < 0 && since_hit_ + kPreHit <= filled_) lock_ = since_hit_ + kPreHit;
+        // a long reverse starts once a beat is there (it plays what it has, halved to fit)
+        const int need = long_grab ? (rep_want < beat_len ? rep_want : beat_len) : rep_want;
+        if (lock_ >= 0 ? lock_ >= need : filled_ >= need) {
           looping_ = true;
           anchored_ = lock_ >= 0;
           loop_end_ = rep_w_;
-          loop_len_ = rep_want;
           loop_max_ = anchored_ ? lock_ : filled_;
+          loop_len_ = rep_want;
+          while (loop_len_ > loop_max_ && loop_len_ > 32) loop_len_ /= 2;
           loop_start_ = rep_w_ - loop_max_;
           if (loop_start_ < 0) loop_start_ += rep_frames_;
           loop_pos_ = 0;
           loop_rev_ = rev;
+          chop_n_ = 0; chop_at_ = 0; chop_rng_ = p.chop_seed * 2654435761u + 3u;
         }
       }
 
@@ -442,10 +526,31 @@ public:
             }
             if (++loop_pos_ >= loop_len_) {        // new length or direction only at the seam
               loop_pos_ = 0;
-              loop_rev_ = rev;
+              if (long_grab && anchored_) {          // turned on to R1/2 or R1 bar: the newest audio
+                anchored_ = false;
+                loop_end_ = rep_w_;
+                loop_max_ = filled_;
+              }
               int want = rep_want;
+              bool dir = rev;
+              if (chop && unit > 0) {
+                chop_at_ += (loop_len_ + unit / 2) / unit;  // where the next loop starts, in 1/32 notes
+                ++chop_n_;
+                if (p.chop_pong) dir = rev != ((chop_n_ & 1) != 0);
+                else {                                // JUMP: keep going, or jump on this grid
+                  want = loop_len_; dir = loop_rev_;
+                  if ((int)(NextChop() % 100) < p.chop_jump * 25) {
+                    int fit[4], n = 0;
+                    for (int k = 0; k < 4; ++k)
+                      if (chop_at_ % (1 << k) == 0) fit[n++] = unit << k;
+                    want = fit[NextChop() % (uint32_t)n];
+                    dir = (NextChop() & 1) != 0;
+                  }
+                }
+              }
               while (want > loop_max_ && want > 32) want /= 2;
               loop_len_ = want;
+              loop_rev_ = dir;
             }
           }
         }
@@ -586,6 +691,10 @@ public:
   void ClearMeters() { in_peak = 0.f; out_peak = 0.f; }
   bool looping() const { return looping_; }
   int loop_length() const { return loop_len_; }
+  bool loop_reversed() const { return loop_rev_; }
+  int chop_start() const { return chop_at_; }   // where the loop playing now began, in 1/32 notes (Chop)
+  int rep_frames() const { return rep_frames_; }
+  float sample_rate() const { return sr_; }
 
 private:
   static constexpr int kNoHit = 1 << 28;
@@ -626,6 +735,10 @@ private:
   float rep_mix_ = 0.f;
   bool loop_rev_ = false;
   volatile bool looping_ = false;
+  // Chop: loops since the start, where the next one starts (in 1/32 notes), the JUMP dice
+  int chop_n_ = 0, chop_at_ = 0;
+  uint32_t chop_rng_ = 1;
+  uint32_t NextChop() { chop_rng_ ^= chop_rng_ << 13; chop_rng_ ^= chop_rng_ >> 17; chop_rng_ ^= chop_rng_ << 5; return chop_rng_ >> 8; }
 };
 
 } // namespace fx

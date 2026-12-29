@@ -1,11 +1,12 @@
 // Freakout FX as a page of Jan's Freakout. The sequencer keeps running, and the echo
 // and repeat follow its tempo. Everything about the page is here; JansFreakout.h only
-// has short hooks into it (search for JF_FX). Morph FX and Glitch FX, played from Jan's
-// PLAY page, live here too.
+// has short hooks into it (search for JF_FX). Morph FX, Glitch FX and Chop FX, played from
+// Jan's PLAY page, live here too.
 //
 // FX is in the audio path whenever Jan's is the current app, clean until played (so a mono
 // input is on both outputs from the start). It leaves when the app menu is opened.
 #pragma once
+#include <stdio.h>
 #include "../AudioIO.h"
 #include "FX_Audio.h"
 
@@ -36,21 +37,25 @@ public:
   }
 
   // ---- Morph FX (played from Jan's PLAY page) ----
-  // Two sets that stack, each one position -100..+100 with 0 = clean:
-  // MORPH (DARK / LIFT) and GLITCH (CRUSH / STUTTER). The controls work on the set showing.
-  static constexpr int kSets = 2;
+  // Three sets that stack, each one position -100..+100 with 0 = clean: MORPH (DARK / LIFT),
+  // GLITCH (CRUSH / STUTTER) and CHOP (PING-PONG / JUMP, v8.2). Holding the left knob steps
+  // through them; the controls work on the set showing.
+  static constexpr int kSets = 3;
+  enum Set : int8_t { SET_MORPH, SET_GLITCH, SET_CHOP };
   FLASHMEM void MorphTurn(int dir) {
     if (locked_[set_]) return;
-    pos_[set_] = set_ ? GlitchStep(pos_[set_], dir) : MorphStep(pos_[set_], dir);
-    back_[0] = back_[1] = 0;
+    pos_[set_] = set_ == SET_GLITCH ? GlitchStep(pos_[set_], dir)
+               : (set_ == SET_CHOP ? ChopStep(pos_[set_], dir) : MorphStep(pos_[set_], dir));
+    for (int i = 0; i < kSets; ++i) back_[i] = 0;
     params_.bypass = false;
     Apply();
   }
-  // Y: snap both sets to clean; again: jump back to where they were. Works when locked too.
+  // Y: snap every set to clean; again: jump back to where they were. Works when locked too.
   // Echoes already sounding ring out.
   FLASHMEM void MorphDrop() {
-    const bool drop = pos_[0] || pos_[1];
-    if (!drop && !back_[0] && !back_[1]) return;
+    bool drop = false, back = false;
+    for (int i = 0; i < kSets; ++i) { drop = drop || pos_[i]; back = back || back_[i]; }
+    if (!drop && !back) return;
     for (int i = 0; i < kSets; ++i) {
       if (drop) { back_[i] = pos_[i]; pos_[i] = 0; }
       else { pos_[i] = back_[i]; back_[i] = 0; }
@@ -58,30 +63,54 @@ public:
     params_.bypass = false;
     Apply();
   }
-  FLASHMEM void MorphSwitch() { set_ ^= 1; }                  // shows the other set; no sound change
+  FLASHMEM void MorphSwitch() { set_ = (set_ + 1) % kSets; }  // shows the next set; no sound change
   FLASHMEM void MorphLock() { locked_[set_] = !locked_[set_]; }   // stops the knob only
-  FLASHMEM void MorphRandom(uint32_t seed) {
-    if (set_) grit_ = RandomGrit(seed); else flavour_ = RandomFlavour(seed);
+  FLASHMEM void MorphRandom(uint32_t seed) {      // Chop: new JUMP dice
+    if (set_ == SET_GLITCH) grit_ = RandomGrit(seed);
+    else if (set_ == SET_CHOP) chop_.seed = seed * 2654435761u + 11u;
+    else flavour_ = RandomFlavour(seed);
     random_[set_] = true;
     Apply();
   }
   FLASHMEM void MorphPlain() {
-    if (set_) grit_ = Grit(); else flavour_ = Flavour();
+    if (set_ == SET_GLITCH) grit_ = Grit();
+    else if (set_ == SET_CHOP) chop_ = ChopStyle();
+    else flavour_ = Flavour();
     random_[set_] = false;
     Apply();
   }
   int morph_set() const { return set_; }
   int morph() const { return pos_[set_]; }
-  int morph_other() const { return pos_[set_ ^ 1]; }
-  int stutter_zone() const { return StutterZone(pos_[1]); }
-  bool stutter_triplet() const { return grit_.triplet; }
+  int morph_other(int k) const { return pos_[(set_ + 1 + k) % kSets]; }   // k = 0, 1: the next two sets
   bool locked() const { return locked_[set_]; }
   bool random_on() const { return random_[set_]; }
+  FLASHMEM const char *MorphName() const {
+    return set_ == SET_GLITCH ? "Glitch FX" : (set_ == SET_CHOP ? "Chop FX" : "Morph FX");
+  }
+  // The bottom row's value on PLAY: CLEAN, DARK 40%, R1/2 88%, PONG 1/8, JUMP 50% ... STUTTER and
+  // PING-PONG name the length the loop really plays: a note longer than the memory (no PSRAM, or a
+  // bar below 120 BPM) is halved, and so is the name (v8.2).
+  FLASHMEM void MorphValue(char *out, int size) const {
+    const int m = pos_[set_], a = m < 0 ? -m : m;
+    if (m == 0) { snprintf(out, size, "CLEAN"); return; }
+    if (set_ == SET_MORPH) { snprintf(out, size, "%s %d%%", m < 0 ? "DARK" : "LIFT", a); return; }
+    if (set_ == SET_GLITCH) {
+      if (m < 0) { snprintf(out, size, "CRUSH %d%%", a); return; }
+      const int z = StutterZone(m);
+      snprintf(out, size, "%s%s%s %d%%", z > kStutterSteps / 2 ? "R" : "",
+               NoteName(StutterBeats(z), grit_.triplet), grit_.triplet ? "T" : "", m);
+      return;
+    }
+    if (m > 0) { snprintf(out, size, "JUMP %d%%", m); return; }
+    if (pos_[SET_GLITCH] > 0) { snprintf(out, size, "PONG ON"); return; }   // turns STUTTER's loop round
+    snprintf(out, size, "PONG %s", NoteName((16 >> ChopZone(m)) * 0.125f, false));   // 1/4 .. 1/32
+  }
 
   // ---- called every app tick ----
   void Tick(bool throwing, bool repeating, float beat_s) {
     throwing_ = throwing;
     repeating_ = repeating;
+    beat_s_ = beat_s;
     if (AudioFx *f = OC::AudioIO::Fx()) f->SetLive(throwing, repeating, beat_s);
   }
 
@@ -157,7 +186,7 @@ public:
     if (repeating_) return "REPEAT";
     if (throwing_) return "THROW";
     if (params_.bypass) return "DRY";
-    return pos_[1] ? "GLITCH" : (pos_[0] ? "MORPH" : "FX");
+    return pos_[SET_GLITCH] ? "GLITCH" : (pos_[SET_CHOP] ? "CHOP" : (pos_[SET_MORPH] ? "MORPH" : "FX"));
   }
 
   // Everything below the header.
@@ -202,7 +231,22 @@ public:
 
 private:
   void Apply() const {
-    if (AudioFx *f = OC::AudioIO::Fx()) f->SetParams(Glitch(Morph(params_, pos_[0], flavour_), pos_[1], grit_));
+    if (AudioFx *f = OC::AudioIO::Fx())
+      f->SetParams(Chop(Glitch(Morph(params_, pos_[0], flavour_), pos_[1], grit_), pos_[2], chop_));
+  }
+  // The note a loop of `beats` really plays at today's tempo and memory: 1BAR, 1/2 .. 1/32.
+  FLASHMEM const char *NoteName(float beats, bool triplet) const {
+    static const char *const kNames[6] = { "1BAR", "1/2", "1/4", "1/8", "1/16", "1/32" };
+    AudioFx *f = OC::AudioIO::Fx();
+    if (f && f->has_memory()) {
+      const float sr = f->core.sample_rate(), b = beat_s_ * beats * (triplet ? 2.f / 3.f : 1.f);
+      const float want = b * sr;
+      for (float n = (float)FitSamples(b, sr, f->core.rep_frames()); n < want * 0.75f && beats > 0.125f; n *= 2.f)
+        beats *= 0.5f;                       // halved to fit: name the length it plays
+    }
+    int k = 0;
+    for (float v = 4.f; k < 5 && beats < v * 0.75f; v *= 0.5f) ++k;
+    return kNames[k];
   }
   // -48 dB..0 dB across the bar, so quiet signals still show
   static int BarWidth(float peak, int full) {
@@ -217,10 +261,12 @@ private:
   float in_show_ = 0.f, out_show_ = 0.f;
   uint32_t meter_ms_ = 0, clip_ms_ = 0;
   bool clip_show_ = false;
-  int set_ = 0, pos_[kSets] = {0, 0}, back_[kSets] = {0, 0};
-  bool locked_[kSets] = {false, false}, random_[kSets] = {false, false}, selected_ = false;
+  int set_ = 0, pos_[kSets] = {0, 0, 0}, back_[kSets] = {0, 0, 0};
+  bool locked_[kSets] = {false, false, false}, random_[kSets] = {false, false, false}, selected_ = false;
   Flavour flavour_;
   Grit grit_;
+  ChopStyle chop_;
+  float beat_s_ = 0.5f;
   volatile bool throwing_ = false, repeating_ = false;
 };
 
