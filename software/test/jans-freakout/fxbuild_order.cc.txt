@@ -1,0 +1,9 @@
+#include "HSApplication.h"
+#define private public
+#include "apps/JansFreakout.h"
+#undef private
+int main(){ typedef AppJansFreakout A; static A a; a.Init(); a.engine.LoadKit(1); a.page=A::PAGE_PLAY;
+ int ok = A::PS_MORPH==A::PS_FOCUS+1 && A::PS_COUNT==A::PS_MORPH+1 && !A::IsMacro(A::PS_MORPH) && !strcmp(A::PlayName(A::PS_MORPH),"Morph") && !strcmp(A::PlayName(A::PS_FOCUS),"Focus");
+ a.play_set=A::PS_MORPH; a.play_adj=true; uint8_t r=a.engine.lane[1].range; UI::Event e{UI::EVENT_ENCODER,(uint16_t)OC::CONTROL_ENCODER_R,1}; a.HandleEncoderEvent(e);
+ ok &= a.fx_.morph()==5 && a.engine.lane[1].range==r;
+ screen().clear(); a.DrawMenu(); printf(ok?"FX ORDER OK\n":"FX ORDER BAD\n"); return !ok; }

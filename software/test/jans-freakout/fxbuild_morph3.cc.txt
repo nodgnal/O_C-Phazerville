@@ -1,0 +1,12 @@
+#include "HSApplication.h"
+#define private public
+#include "apps/JansFreakout.h"
+#undef private
+#include <string>
+static bool Has(const char *t){for(auto&r:screen().text) if(r.find(t)!=std::string::npos) return true; return false;}
+int main(){ typedef AppJansFreakout A; static A a; a.Init(); a.page=A::PAGE_PLAY; a.play_set=A::PS_MORPH; int bad=0;
+ for(int s=0;s<3;++s){ for(int v: {0,100,-100}){ a.fx_.pos_[a.fx_.set_]=v; screen().clear(); screen().bad_chars=0; a.DrawMenu();
+   const char*nm=a.fx_.MorphName(); if(!Has(nm)) {printf("no name %s\n",nm); bad++;} if(screen().bad_chars) bad++;
+   std::string r=screen().text[6]; size_t e=r.find_last_not_of(' '); (void)e; }
+   UI::Event ev{UI::EVENT_BUTTON_LONG_PRESS,(uint16_t)OC::CONTROL_BUTTON_L,0}; a.HandleButtonEvent(ev); }
+ printf(bad?"BAD\n":"MORPH3 OK %d\n", a.fx_.set_); return bad; }

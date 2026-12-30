@@ -212,7 +212,7 @@ protected:
 
 #define SETTINGS_ARRAY_DECLARE() \
 public: \
-  static constexpr ValueAttributesArray value_attributes_array
+  SETTINGS_ARRAY_SECTION static constexpr ValueAttributesArray value_attributes_array
 
 // These tables are only read by menus and save/load, so keep them in flash. Left alone,
 // Teensy 4 copies them into RAM1. externally_visible stops LTO dropping the section.

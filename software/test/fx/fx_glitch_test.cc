@@ -60,7 +60,7 @@ int main() {
         "steps back to clean; CRUSH keeps its fine clicks");
   // stacking: both sets reach the sound
   const fx::Params s = fx::Glitch(fx::Morph(d, -100), -100);
-  Check(s.filter == -92 && s.drive == 100 && s.crush == 1000, "stacks on DARK");
+  Check(s.filter == -85 && s.drive == 100 && s.crush == 1000, "stacks on DARK (v8.3: DARK 100 % is -85)");
 
   // STUTTER: loops the last hit, in time
   for (int m : { 12, 25, 38, 50, 62, 75, 88, 100 }) {
@@ -124,73 +124,173 @@ int main() {
     up.Run(d, 10);
     Check(!up.core.looping(), "back to clean");
   }
-  // v8.2 Chop: PING-PONG turns round every loop, JUMP stays on its grid
+  // v8.3 R1 bar right after a loop: it starts short and grows to the whole bar (was stuck short)
   {
-    Check(fx::ChopStep(0, 1) == 25 && fx::ChopStep(25, 1) == 50 && fx::ChopStep(100, 1) == 100 && fx::ChopStep(0, -1) == -25
-          && fx::ChopStep(-100, -1) == -100 && fx::ChopStep(-25, 1) == 0 && fx::ChopStep(25, -1) == 0, "Chop: four steps a side");
-    Check(fx::Chop(d, 0).chop_pong == 0 && fx::Chop(d, -50).chop_pong == 2 && fx::Chop(d, 75).chop_jump == 3
-          && fx::Chop(d, -50).stutter == 0.f, "Chop sets only its own fields");
-    // PING-PONG alone: holds the hit at 1/8 (step 2), the direction flips at each seam
+    Rig rig(false, 2.0f); rig.Run(d, 1400);
+    rig.Run(fx::Glitch(d, 100), 400); rig.Run(d, 20);                 // a loop, then clean: the memory starts again
+    Check(!rig.core.looping(), "R1 bar let go");
+    rig.Run(d, 21);                                                    // 0.06 s of CLEAN
+    const int bar = fx::FitSamples(2.0f, kSr, (int)(kSr * 2.f));
+    int first = 0, grew = 0, at = -1, last = 0; bool fwd = false;
+    for (int b2 = 0; b2 < 1400; ++b2) {
+      rig.Run(fx::Glitch(d, 100), 1);
+      if (!rig.core.looping()) continue;
+      const int L = rig.core.loop_length();
+      if (!first) first = L;
+      if (L > last) { ++grew; last = L; }
+      if (L == bar && at < 0) at = b2;
+      fwd = fwd || !rig.core.loop_reversed();
+    }
+    printf("     R1 bar after a loop: first %d, full %d samples after %d blocks, %d lengths\n", first, bar, at, grew);
+    Check(first < bar && at >= 0 && at * 128 < 2 * 2 * 22059 * 2 && grew >= 2 && !fwd, "R1 bar after a loop grows to the full bar within 2 bars, always reversed");
+  }
+  // v8.3 Chop: PING-PONG five steps a side, JUMP six
+  {
+    Check(fx::ChopStep(0, 1) == 17 && fx::ChopStep(17, 1) == 33 && fx::ChopStep(100, 1) == 100 && fx::ChopStep(0, -1) == -20
+          && fx::ChopStep(-100, -1) == -100 && fx::ChopStep(-20, 1) == 0 && fx::ChopStep(17, -1) == 0 && fx::ChopStep(-80, -1) == -100,
+          "Chop: PING-PONG 5 steps, JUMP 6 steps");
+    bool zones = true;
+    for (int z = 1; z <= 5; ++z) zones = zones && fx::ChopZone(-fx::kPongAt[z]) == z;
+    for (int z = 1; z <= 6; ++z) zones = zones && fx::ChopZone(fx::kJumpAt[z]) == z;
+    Check(zones && fx::PongUnits(1) == 32 && fx::PongUnits(5) == 2 && fx::JumpLo(1) == 1 && fx::JumpHi(5) == 32 && fx::JumpLo(6) == 1
+          && fx::JumpHi(6) == 32 && fx::PongTurn(1) == 1 && fx::PongTurn(5) == 16, "zones, lengths and turns");
+    Check(fx::Chop(d, 0).chop_pong == 0 && fx::Chop(d, -40).chop_pong == 2 && fx::Chop(d, 67).chop_jump == 4
+          && fx::Chop(d, -40).stutter == 0.f, "Chop sets only its own fields");
+    Check(fx::GlitchSnap(30) == 25 && fx::GlitchSnap(-33) == -33 && fx::GlitchSnap(5) == 0 && fx::ChopSnap(-31) == -40
+          && fx::ChopSnap(9) == 17 && fx::ChopSnap(8) == 0 && fx::ChopSnap(150) == 100, "CV snaps to the nearest click");
+    const int unit = fx::FitSamples(0.0625f, kSr, (int)(kSr * 0.52f) / 8);
+    // PING-PONG alone, 1/8 (step 4): holds a hit, every seam turns round
     Rig rig(false); rig.Run(d, 600);
-    const fx::Params pp = fx::Chop(d, -50);
-    int flips = 0, seams = 0; bool last = false, first = true, len_ok = true;
-    for (int b = 0; b < 600; ++b) {
+    const fx::Params pp = fx::Chop(d, -80);
+    int flips = 0; bool last = false, first = true, len_ok = true;
+    for (int b2 = 0; b2 < 600; ++b2) {
       rig.Run(pp, 1);
       if (!rig.core.looping()) continue;
-      len_ok = len_ok && rig.core.loop_length() == 4 * fx::FitSamples(0.0625f, kSr, (int)rig.rep.size() / 16);
+      len_ok = len_ok && rig.core.loop_length() == 4 * unit;
       if (!first && rig.core.loop_reversed() != last) ++flips;
-      if (first) first = false;
-      last = rig.core.loop_reversed();
-      ++seams;
+      first = false; last = rig.core.loop_reversed();
     }
-    const int unit = fx::FitSamples(0.0625f, kSr, (int)rig.rep.size() / 16);
     const int loops = 600 * 128 / (4 * unit);
-    Check(len_ok && flips >= loops - 3 && flips <= loops + 1, "PING-PONG alone: 1/8 loops, every one turns round");
-    // PING-PONG on STUTTER 1/16: STUTTER's length, turning round
+    Check(len_ok && flips >= loops - 4 && flips <= loops + 1, "PING-PONG alone at 1/8: every loop turns round");
+    // PING-PONG alone, 1 bar (step 1, 2 s memory): starts within a beat, grows from the hit to the whole bar
+    Rig bar(false, 2.0f); bar.Run(d, 1400);
+    const int u2 = fx::FitSamples(0.0625f, kSr, (int)(kSr * 2.f) / 8);
+    int seen = 0, start = -1; bool only = true;
+    for (int b2 = 0; b2 < 1600; ++b2) {
+      bar.Run(fx::Chop(d, -20), 1);
+      if (!bar.core.looping()) continue;
+      if (start < 0) start = b2;
+      const int L = bar.core.loop_length();
+      only = only && (L == 8 * u2 || L == 16 * u2 || L == 32 * u2);
+      seen |= L == 8 * u2 ? 1 : (L == 16 * u2 ? 2 : (L == 32 * u2 ? 4 : 0));
+    }
+    printf("     PONG 1BAR: starts after %d blocks, lengths seen %x\n", start, seen);
+    Check(start >= 0 && start * 128 <= 2 * 22059 && only && seen == 7, "PONG 1BAR: a beat, two beats, then the bar");
+    // never on silence: Chop alone waits for a hit
+    Rig quiet(false); 
+    { std::vector<float> o; for (int b2 = 0; b2 < 400; ++b2) { float l[128] = {0}, r[128] = {0}; quiet.core.Process(l, r, 128, fx::Chop(d, -60), quiet.live); } }
+    Check(!quiet.core.looping(), "Chop alone on silence: waits");
+    { float l[128], r[128]; bool went = false;
+      for (int b2 = 0; b2 < 200 && !went; ++b2) {
+        for (int i = 0; i < 128; ++i) l[i] = r[i] = (b2 == 10 && i < 64) ? 0.7f * sinf(0.3f * i) : 0.f;
+        quiet.core.Process(l, r, 128, fx::Chop(d, -60), quiet.live);
+        went = quiet.core.looping();
+      }
+      Check(went, "... and starts once a hit comes"); }
+    // the loudest hit of the last beat, not the last one: loud at 0, quiet at 0.25 s, Chop at 0.4 s
+    {
+      Rig lh(false); lh.Run(d, 0);
+      auto hit = [](long i, float amp) { const float t = i / kSr; return t < 0.f ? 0.f : amp * expf(-t * 40.f) * sinf(6.2831853f * 150.f * t); };
+      float peak = 0.f; long n = 0;
+      for (int b2 = 0; b2 < 700; ++b2) {
+        float l[128], r[128];
+        for (int i = 0; i < 128; ++i, ++n) {
+          const long t0 = (long)(kSr * 1.0f), t1 = t0 + (long)(kSr * 0.25f);
+          l[i] = r[i] = (n >= t0 && n < t1 ? hit(n - t0, 0.9f) : 0.f) + (n >= t1 ? hit(n - t1, 0.3f) : 0.f);
+        }
+        const bool on = n > (long)(kSr * 1.4f);
+        lh.core.Process(l, r, 128, on ? fx::Chop(d, -100) : d, lh.live);
+        if (lh.core.looping()) for (int i = 0; i < 128; ++i) peak = fmaxf(peak, fabsf(l[i]));
+      }
+      printf("     loudest-hit loop peak %.3f\n", peak);
+      Check(peak > 0.6f, "Chop alone holds the loudest hit of the last beat");
+    }
+    // PING-PONG over STUTTER 1/16, step 3: STUTTER's length, turned round every 4 repeats
     Rig st(false); st.Run(d, 600);
-    const fx::Params ps = fx::Chop(fx::Glitch(d, 38), -25);
-    flips = 0; first = true; len_ok = true;
-    for (int b = 0; b < 400; ++b) {
+    const fx::Params ps = fx::Chop(fx::Glitch(d, 38), -60);
+    const int sl = fx::FitSamples(0.5f * 0.25f, kSr, (int)st.rep.size() / 2);
+    int runs = 0, wrong = 0, prev_start = -1, loops_in_run = 0; long looped = 0; first = true; len_ok = true;
+    for (int b2 = 0; b2 < 2400; ++b2) {
       st.Run(ps, 1);
       if (!st.core.looping()) continue;
-      len_ok = len_ok && st.core.loop_length() == fx::FitSamples(0.5f * 0.25f, kSr, (int)st.rep.size() / 2);
-      if (!first && st.core.loop_reversed() != last) ++flips;
+      looped += 128;
+      len_ok = len_ok && st.core.loop_length() == sl;
+      const int cs = st.core.chop_start();
+      if (cs != prev_start) { ++loops_in_run; prev_start = cs; }           // a new loop began
+      if (!first && st.core.loop_reversed() != last) { if (runs++ && loops_in_run != 4) ++wrong; loops_in_run = 0; }
       first = false; last = st.core.loop_reversed();
     }
-    const int sloops = 400 * 128 / fx::FitSamples(0.5f * 0.25f, kSr, (int)st.rep.size() / 2);
-    Check(len_ok && flips >= sloops - 2 && flips <= sloops + 1, "PING-PONG shapes STUTTER's 1/16 loop, turning round each time");
-    // JUMP 100 %: lengths are 1/32 to 1/4 and each loop starts on its own grid
-    Rig j(false); j.Run(d, 600);
-    const fx::Params pj = fx::Chop(d, 100);
-    int prev_len = 0, jumps = 0; bool grid = true, sizes = true, both = false, fwd = false;
-    for (int b = 0; b < 4000; ++b) {
-      j.Run(pj, 1);
-      if (!j.core.looping()) continue;
-      const int L = j.core.loop_length();
-      if (L != prev_len) { ++jumps; prev_len = L; }
-      int k = -1; for (int q = 0; q < 4; ++q) if (L == (unit << q)) k = q;
-      sizes = sizes && k >= 0;
-      if (k >= 0) grid = grid && j.core.chop_start() % (1 << k) == 0;   // this loop began on its own grid
-      if (j.core.loop_reversed()) both = true; else fwd = true;
+    printf("     PONG /4 over STUTTER: %d turns in %ld loops, %d not after 4\n", runs, looped / sl, wrong);
+    Check(len_ok && runs >= 10 && wrong == 0, "PONG /4 shapes STUTTER's 1/16 loop, turning every 4 repeats");
+    // JUMP: lengths from the click's band, each loop on its own grid, both directions
+    for (int z : { 1, 3, 6 }) {
+      Rig j(false, 2.0f); j.Run(d, 1400);
+      const int uj = fx::FitSamples(0.0625f, kSr, (int)(kSr * 2.f) / 8);
+      int prev_len = 0, jumps = 0; bool grid = true, sizes = true, both = false, fwd = false;
+      for (int b2 = 0; b2 < 12000; ++b2) {
+        j.Run(fx::Chop(d, fx::kJumpAt[z]), 1);
+        if (!j.core.looping()) continue;
+        const int L = j.core.loop_length();
+        if (L != prev_len) { ++jumps; prev_len = L; }
+        int k = -1; for (int q = 0; q < 6; ++q) if (L == (uj << q)) k = q;
+        sizes = sizes && k >= 0 && (1 << k) >= fx::JumpLo(z) && (1 << k) <= fx::JumpHi(z);
+        if (k >= 0) grid = grid && j.core.chop_start() % (1 << k) == 0;
+        if (j.core.loop_reversed()) both = true; else fwd = true;
+      }
+      printf("     JUMP step %d: %d length changes (sizes %d grid %d both %d)\n", z, jumps, sizes, grid, both && fwd);
+      Check(sizes && jumps > 20 && both && fwd && grid, z == 1 ? "JUMP 32-16: 1/32 and 1/16 only, on the grid, both ways"
+            : (z == 3 ? "JUMP 8-4: 1/8 and 1/4 only, on the grid, both ways" : "JUMP ANY: 1/32 .. 1 bar, on the grid, both ways"));
+      j.Run(d, 20);
+      Check(!j.core.looping(), "Chop back to clean lets go");
     }
-    Check(sizes && jumps > 20 && both && fwd, "JUMP: only 1/32 .. 1/4, both directions, and it jumps");
-    Check(grid, "JUMP: every loop starts on its own grid");
-    // JUMP 25 % jumps far less often than 100 %
-    Rig j2(false); j2.Run(d, 600); int jumps2 = 0; prev_len = 0;
-    for (int b = 0; b < 4000; ++b) { j2.Run(fx::Chop(d, 25), 1); if (j2.core.looping() && j2.core.loop_length() != prev_len) { ++jumps2; prev_len = j2.core.loop_length(); } }
-    Check(jumps2 * 2 < jumps, "JUMP 25 % jumps less");
-    j.Run(d, 20);
-    Check(!j.core.looping(), "Chop back to clean lets go");
     // random abuse of all three sets together: bounded
     Rig a(true); bool fine = true;
     for (uint32_t k = 1; k < 400; ++k) {
       fx::ChopStyle cs; cs.seed = k * 77u;
-      const int c = fx::kChopAt[k % 5] * ((k & 1) ? 1 : -1), g = fx::kStutterAt[k % 9];
-      a.Run(fx::Chop(fx::Glitch(fx::Morph(d, (int)(k % 201) - 100), g), c, cs), 7);
+      const int c = (k & 1) ? fx::kJumpAt[k % 7] : -fx::kPongAt[k % 6], g = fx::kStutterAt[k % 9];
+      fx::Params p = fx::Chop(fx::Glitch(fx::Morph(d, (int)(k % 201) - 100), g), c, cs);
+      p.clean_kick = (k % 3) == 0;
+      a.Run(p, 7);
       fine = fine && a.finite && a.peak <= 1.f;
       a.live.beat_s = 0.2f + (k % 13) * 0.1f;
     }
-    Check(fine, "all three sets stacked, random tempo: bounded");
+    Check(fine, "all three sets stacked, random tempo, Clean kick on and off: bounded");
+  }
+  // v8.3 Clean kick: the lows pass CRUSH untouched (a kick's tail no longer drops below the bits),
+  // off is exactly the old CRUSH
+  {
+    auto kick = [](long i) { const float t = (float)(i % (long)(kSr / 2)) / kSr; return 0.6f * expf(-t * 7.f) * sinf(6.2831853f * 50.f * t); };
+    auto measure = [&](bool on) {
+      Rig r(false); fx::Params p = fx::Glitch(d, -100); p.clean_kick = on;
+      float li[2] = {0, 0}, lo[2] = {0, 0}, err = 0.f, ref = 0.f; long n = 0;
+      const float c = 1.f - expf(-6.2831853f * 120.f / kSr);
+      for (int b2 = 0; b2 < 1400; ++b2) {
+        float l[128], rr[128], in[128];
+        for (int i = 0; i < 128; ++i, ++n) in[i] = l[i] = rr[i] = kick(n);
+        r.core.Process(l, rr, 128, p, r.live);
+        for (int i = 0; i < 128; ++i) {                 // both through the same 120 Hz low-pass: the kick's body
+          li[0] += (in[i] - li[0]) * c; li[1] += (li[0] - li[1]) * c;
+          lo[0] += (l[i] - lo[0]) * c; lo[1] += (lo[0] - lo[1]) * c;
+          if (b2 > 700) { err += fabsf(lo[1] - li[1]); ref += fabsf(li[1]); }
+        }
+      }
+      return err / ref;
+    };
+    const float k_on = measure(true), k_off = measure(false);
+    printf("     CRUSH 100 on a 50 Hz kick, error in the body: off %.3f, Clean kick %.3f\n", k_off, k_on);
+    Check(k_on < 0.5f * k_off, "Clean kick: the kick's body comes through CRUSH much cleaner");
+    Rig x(false), y(false); fx::Params p1 = fx::Glitch(d, -60), p2 = p1; p2.clean_kick = false;
+    Check(MaxDiff(x.Run(p1, 300), y.Run(p2, 300)) == 0.f, "Clean kick off: exactly the old CRUSH");
   }
   // no hits (a steady tone) still stutters
   { Rig rig; rig.Run(d, 600, false); rig.Run(fx::Glitch(d, 38), 100, false); Check(rig.core.looping(), "steady sound stutters too"); }

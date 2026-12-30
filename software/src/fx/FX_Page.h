@@ -16,7 +16,7 @@ class Page {
 public:
   enum Item : int8_t {
     ITEM_FILTER, ITEM_RESO, ITEM_ECHO, ITEM_FEEDBACK, ITEM_SEND, ITEM_ECHOLVL,
-    ITEM_REPEAT, ITEM_REVERSE, ITEM_LEVEL, ITEM_INPUT, ITEM_COUNT
+    ITEM_REPEAT, ITEM_REVERSE, ITEM_LEVEL, ITEM_INPUT, ITEM_KICK, ITEM_COUNT
   };
   static constexpr int kRows = 4;
 
@@ -38,31 +38,59 @@ public:
 
   // ---- Morph FX (played from Jan's PLAY page) ----
   // Three sets that stack, each one position -100..+100 with 0 = clean: MORPH (DARK / LIFT),
-  // GLITCH (CRUSH / STUTTER) and CHOP (PING-PONG / JUMP, v8.2). Holding the left knob steps
-  // through them; the controls work on the set showing.
+  // GLITCH (CRUSH / STUTTER) and CHOP (PING-PONG / JUMP). Holding the left knob steps through them;
+  // the controls work on the set showing.
   static constexpr int kSets = 3;
   enum Set : int8_t { SET_MORPH, SET_GLITCH, SET_CHOP };
   FLASHMEM void MorphTurn(int dir) {
     if (locked_[set_]) return;
     pos_[set_] = set_ == SET_GLITCH ? GlitchStep(pos_[set_], dir)
                : (set_ == SET_CHOP ? ChopStep(pos_[set_], dir) : MorphStep(pos_[set_], dir));
-    for (int i = 0; i < kSets; ++i) back_[i] = 0;
+    back_[set_] = 0;                         // a turn forgets what a Y could bring back
     params_.bypass = false;
     Apply();
   }
-  // Y: snap every set to clean; again: jump back to where they were. Works when locked too.
-  // Echoes already sounding ring out.
-  FLASHMEM void MorphDrop() {
-    bool drop = false, back = false;
-    for (int i = 0; i < kSets; ++i) { drop = drop || pos_[i]; back = back || back_[i]; }
-    if (!drop && !back) return;
+  // Y (v8.3): a short press snaps the set showing to clean, again brings it back. Hold Y: every set
+  // that is not clean snaps to clean; when all three are clean, it brings back what it cleared.
+  // Works when locked too; echoes already sounding ring out.
+  FLASHMEM void MorphClear(bool all) {
+    bool any = false;
+    for (int i = 0; i < kSets; ++i) if ((all || i == set_) && pos_[i]) any = true;
     for (int i = 0; i < kSets; ++i) {
-      if (drop) { back_[i] = pos_[i]; pos_[i] = 0; }
-      else { pos_[i] = back_[i]; back_[i] = 0; }
+      if (!all && i != set_) continue;
+      if (any) { if (pos_[i]) { back_[i] = pos_[i]; pos_[i] = 0; } }
+      else if (back_[i]) { pos_[i] = back_[i]; back_[i] = 0; }
     }
     params_.bypass = false;
     Apply();
   }
+  // CV on the sets (v8.3, TG FX on the CV page). u[k] moves set k by u * 200 from its knob position,
+  // held to -100..100; bit k of `on` says an input steers set k. Morph FX follows at once; Glitch FX
+  // and Chop FX take the nearest step and change on the beat (beat = true on the first call of a
+  // beat), so a loop never changes length halfway. Called from the app's Loop().
+  FLASHMEM void CvUpdate(const float *u, uint8_t on, bool beat) {
+    bool change = false;
+    for (int i = 0; i < kSets; ++i) {
+      const bool was = (cv_on_ >> i) & 1, is = (on >> i) & 1;
+      if (!was && !is) continue;
+      if (i != SET_MORPH && !beat) continue;
+      int v = pos_[i];
+      if (is) {
+        const float t = (float)pos_[i] + u[i] * 200.f;
+        if (!was || fabsf(t - (float)cv_raw_[i]) > 0.65f) cv_raw_[i] = (int)lroundf(t);   // no flicker on a boundary
+        v = ClampI(cv_raw_[i], -100, 100);
+        if (i == SET_GLITCH) v = GlitchSnap(v);
+        else if (i == SET_CHOP) v = ChopSnap(v);
+      }
+      if (is != was || v != cv_pos_[i]) change = true;
+      cv_pos_[i] = v;
+      cv_on_ = (uint8_t)(is ? cv_on_ | (1u << i) : cv_on_ & ~(1u << i));
+    }
+    if (change) Apply();
+  }
+  bool cv_moves() const { return (cv_on_ >> set_) & 1; }   // CV steers the set showing
+  int set_knob(int i) const { return pos_[i]; }           // set i: the knob position, and what plays
+  int set_pos(int i) const { return Pos(i); }
   FLASHMEM void MorphSwitch() { set_ = (set_ + 1) % kSets; }  // shows the next set; no sound change
   FLASHMEM void MorphLock() { locked_[set_] = !locked_[set_]; }   // stops the knob only
   FLASHMEM void MorphRandom(uint32_t seed) {      // Chop: new JUMP dice
@@ -80,18 +108,19 @@ public:
     Apply();
   }
   int morph_set() const { return set_; }
-  int morph() const { return pos_[set_]; }
-  int morph_other(int k) const { return pos_[(set_ + 1 + k) % kSets]; }   // k = 0, 1: the next two sets
+  int morph() const { return Pos(set_); }                                  // what plays, CV included
+  int morph_other(int k) const { return Pos((set_ + 1 + k) % kSets); }   // k = 0, 1: the next two sets
   bool locked() const { return locked_[set_]; }
   bool random_on() const { return random_[set_]; }
   FLASHMEM const char *MorphName() const {
     return set_ == SET_GLITCH ? "Glitch FX" : (set_ == SET_CHOP ? "Chop FX" : "Morph FX");
   }
-  // The bottom row's value on PLAY: CLEAN, DARK 40%, R1/2 88%, PONG 1/8, JUMP 50% ... STUTTER and
-  // PING-PONG name the length the loop really plays: a note longer than the memory (no PSRAM, or a
-  // bar below 120 BPM) is halved, and so is the name (v8.2).
+  // The bottom row's value on PLAY: CLEAN, DARK 40%, R1/2 88%, PONG 1/8, PONG /4, JUMP 16-8 ...
+  // STUTTER and PING-PONG name the length the loop really plays: a note longer than the memory (no
+  // PSRAM, or a bar below 120 BPM) is halved, and so is the name. JUMP names its band by the notes'
+  // numbers: JUMP 16-8 = 1/16 to 1/8, JUMP 2-1 = 1/2 to 1 bar.
   FLASHMEM void MorphValue(char *out, int size) const {
-    const int m = pos_[set_], a = m < 0 ? -m : m;
+    const int m = Pos(set_), a = m < 0 ? -m : m;
     if (m == 0) { snprintf(out, size, "CLEAN"); return; }
     if (set_ == SET_MORPH) { snprintf(out, size, "%s %d%%", m < 0 ? "DARK" : "LIFT", a); return; }
     if (set_ == SET_GLITCH) {
@@ -101,9 +130,14 @@ public:
                NoteName(StutterBeats(z), grit_.triplet), grit_.triplet ? "T" : "", m);
       return;
     }
-    if (m > 0) { snprintf(out, size, "JUMP %d%%", m); return; }
-    if (pos_[SET_GLITCH] > 0) { snprintf(out, size, "PONG ON"); return; }   // turns STUTTER's loop round
-    snprintf(out, size, "PONG %s", NoteName((16 >> ChopZone(m)) * 0.125f, false));   // 1/4 .. 1/32
+    const int z = ChopZone(m);
+    if (m > 0) {
+      if (z >= kJumpSteps) { snprintf(out, size, "JUMP ANY"); return; }
+      snprintf(out, size, "JUMP %s-%s", Den(NoteName(JumpLo(z) * 0.125f, false)), Den(NoteName(JumpHi(z) * 0.125f, false)));
+      return;
+    }
+    if (Pos(SET_GLITCH) > 0) { snprintf(out, size, "PONG /%d", PongTurn(z)); return; }   // turns STUTTER's loop round
+    snprintf(out, size, "PONG %s", NoteName(PongUnits(z) * 0.125f, false));   // 1BAR .. 1/16
   }
 
   // ---- called every app tick ----
@@ -150,6 +184,7 @@ public:
       case ITEM_REVERSE:  params_.reverse = dir > 0; break;
       case ITEM_LEVEL:    params_.level += dir; break;
       case ITEM_INPUT:    params_.mono = dir > 0; break;
+      case ITEM_KICK:     params_.clean_kick = dir > 0; break;
       default: break;
     }
     Clamp(params_);
@@ -169,6 +204,7 @@ public:
       case ITEM_REVERSE:  params_.reverse = d.reverse; break;
       case ITEM_LEVEL:    params_.level = d.level; break;
       case ITEM_INPUT:    params_.mono = d.mono; break;
+      case ITEM_KICK:     params_.clean_kick = d.clean_kick; break;
       default: break;
     }
     Apply();
@@ -186,14 +222,14 @@ public:
     if (repeating_) return "REPEAT";
     if (throwing_) return "THROW";
     if (params_.bypass) return "DRY";
-    return pos_[SET_GLITCH] ? "GLITCH" : (pos_[SET_CHOP] ? "CHOP" : (pos_[SET_MORPH] ? "MORPH" : "FX"));
+    return Pos(SET_GLITCH) ? "GLITCH" : (Pos(SET_CHOP) ? "CHOP" : (Pos(SET_MORPH) ? "MORPH" : "FX"));
   }
 
   // Everything below the header.
   FLASHMEM void Draw() const {
     static const char *const kNames[ITEM_COUNT] = {
       "Filter", "Reso", "Echo time", "Feedback", "Send", "Echo vol",
-      "Repeat", "Reverse", "Level", "Input" };
+      "Repeat", "Reverse", "Level", "Input", "Clean kick" };
     static const char *const kEchoNames[kEchoDivs] = { "1/16", "1/8", "1/8.", "1/4" };
     static const char *const kRepeatNames[kRepeatDivs] = { "1/16", "1/8", "1/4" };
     for (int row = 0; row < kRows; ++row) {
@@ -216,6 +252,7 @@ public:
         case ITEM_REVERSE:  graphics.print(params_.reverse ? "ON" : "OFF"); break;
         case ITEM_LEVEL:    graphics.printf("%d%%", params_.level); break;
         case ITEM_INPUT:    graphics.print(params_.mono ? "MONO L" : "STEREO"); break;
+        case ITEM_KICK:     graphics.print(params_.clean_kick ? "ON" : "OFF"); break;
       }
       if (i == cursor_) {                   // framed = browsing, inverted = right knob adjusts
         if (selected_) graphics.invertRect(1, y - 1, 126, 9);
@@ -230,10 +267,13 @@ public:
   }
 
 private:
+  int Pos(int i) const { return ((cv_on_ >> i) & 1) ? cv_pos_[i] : pos_[i]; }   // what set i plays
   void Apply() const {
     if (AudioFx *f = OC::AudioIO::Fx())
-      f->SetParams(Chop(Glitch(Morph(params_, pos_[0], flavour_), pos_[1], grit_), pos_[2], chop_));
+      f->SetParams(Chop(Glitch(Morph(params_, Pos(SET_MORPH), flavour_), Pos(SET_GLITCH), grit_), Pos(SET_CHOP), chop_));
   }
+  // "1/16" -> "16", "1BAR" -> "1": a JUMP band's note numbers
+  static const char *Den(const char *name) { return name[1] == '/' ? name + 2 : "1"; }
   // The note a loop of `beats` really plays at today's tempo and memory: 1BAR, 1/2 .. 1/32.
   FLASHMEM const char *NoteName(float beats, bool triplet) const {
     static const char *const kNames[6] = { "1BAR", "1/2", "1/4", "1/8", "1/16", "1/32" };
@@ -262,6 +302,8 @@ private:
   uint32_t meter_ms_ = 0, clip_ms_ = 0;
   bool clip_show_ = false;
   int set_ = 0, pos_[kSets] = {0, 0, 0}, back_[kSets] = {0, 0, 0};
+  int cv_pos_[kSets] = {0, 0, 0}, cv_raw_[kSets] = {0, 0, 0};   // CV: the position it gives, before the steps
+  uint8_t cv_on_ = 0;
   bool locked_[kSets] = {false, false, false}, random_[kSets] = {false, false, false}, selected_ = false;
   Flavour flavour_;
   Grit grit_;

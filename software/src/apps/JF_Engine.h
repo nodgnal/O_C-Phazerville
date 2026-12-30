@@ -48,6 +48,15 @@
 #ifndef FLASHMEM
 #define FLASHMEM            // on the PC; on the Teensy it places code in flash, not RAM1
 #endif
+// Name and kit tables the screen and the settings code read (never the tick): in flash on the
+// Teensy (v8.3), where const data would otherwise sit in RAM1. Flash is read directly there. Each
+// gets its own .progmem.* section (the linker collects them all), so a table inside an inline
+// function and one outside it never share a section.
+#if defined(__IMXRT1062__)
+#define JF_FLASH(name) __attribute__((section(".progmem.jf_" #name)))
+#else
+#define JF_FLASH(name)
+#endif
 
 namespace jf {
 
@@ -69,7 +78,7 @@ enum Shape : uint8_t {
   SHAPE_COUNT
 };
 
-static const char *const kShapeNames[SHAPE_COUNT] = {
+static const char *const kShapeNames[SHAPE_COUNT] JF_FLASH(kShapeNames) = {
   "GATE", "RATCH2", "RATCH4", "TRI", "TRAPEZ", "SINE", "HUMP",
   "EXPENV", "LOGENV", "RANDOM", "SMOOTH", "PITCH", "RAMPUP", "RAMPDN", "SQUARE"
 };
@@ -90,11 +99,11 @@ static inline int ShapeOrderIndex(int shape) {
 //   GATE  note gate for a VCO/VCA: width in %, accents, 303 ties
 //   CV    LFOs, envelopes, random, or a PITCH melody through a scale
 enum LaneType : uint8_t { TYPE_TRIG, TYPE_GATE, TYPE_CV, TYPE_COUNT };
-static const char *const kTypeNames[TYPE_COUNT] = { "TRIG", "GATE", "CV" };
+static const char *const kTypeNames[TYPE_COUNT] JF_FLASH(kTypeNames) = { "TRIG", "GATE", "CV" };
 
 // Where a lane's step pattern comes from.
 enum PatSrc : uint8_t { SRC_EUCLID, SRC_3PO, SRC_COUNT };
-static const char *const kSrcNames[SRC_COUNT] = { "EUCLID", "3PO" };
+static const char *const kSrcNames[SRC_COUNT] JF_FLASH(kSrcNames) = { "EUCLID", "3PO" };
 
 // Scale hook. The wrapper points this at the firmware quantizer so lanes use the
 // real Phazerville scales. note 64 = 0 V, one step = one scale degree. Returns raw
@@ -114,6 +123,7 @@ enum ModParam : uint8_t {
   JM_DENSITY, JM_RANGE, JM_PROB, JM_LEVEL, JM_OFFSET, JM_WIDTH,
   JM_SLEW, JM_ACCENT, JM_TIE, JM_PULSES, JM_SEED, JM_BANK,
   JM_OCTJ, JM_REPEAT, JM_BIAS, JM_SKEW, JM_ATTACK, JM_DECAY,
+  JM_DRIFT,                                    // v8.3 (saves before format 10 had the macros one lower)
   JM_ENERGY, JM_CHAOS, JM_SPACE, JM_FOCUS,     // v8.1: the four macros (see "macros" below)
   JM_COUNT
 };
@@ -129,6 +139,7 @@ static const ModInfo kModInfo[JM_COUNT] = {
   {"OJ", 0, 100}, {"RP", 0, 100}, {"BI", 0, 100},
   {"SK", -100, 100},  // skew of a CV shape
   {"AK", 1, 100}, {"DK", 1, 100},  // attack and decay of a CV shape, % of the cycle
+  {"DR", 0, 100},     // drift of a 3PO pattern (v8.3)
   // v8.1 macros: CV pushes the played settings toward the macro's aims, 0..100 % (+5 V at A100 = 100 %).
   // Below 0 V does nothing: a macro amount has no negative side.
   {"EN", 0, 100}, {"CH", 0, 100}, {"SP", 0, 100}, {"FO", 0, 100}
@@ -148,8 +159,11 @@ static const ModInfo kModInfo[JM_COUNT] = {
 // the knob values are never touched. Both use the rules below.
 enum MacroId : uint8_t { MC_ENERGY, MC_CHAOS, MC_SPACE, MC_FOCUS, MC_COUNT };
 static_assert(JM_MACRO0 + MC_COUNT == JM_COUNT, "the macros are the last CV settings, in MacroId order");
-// target: 0 = off, 1..8 = that lane, 9 = all lanes
+// target: 0 = off, 1..8 = that lane, 9 = all lanes, 10 = the FX sets (v8.3, FX build; param 0..2 =
+// Morph FX, Glitch FX, Chop FX, see Engine::fx_u)
 static constexpr int kModTargetAll = kLanes + 1;
+static constexpr int kModTargetFx = kLanes + 2;
+static constexpr int kFxSets = 3;
 struct ModSlot {
   uint8_t target = 0;
   uint8_t param = JM_DENSITY;
@@ -190,7 +204,7 @@ inline int FindRatio(int num, int den) {
 // Pattern for step s:  hit if ((((s + rot) % steps) * pulses) % steps) < pulses
 struct EuclidPreset { const char *name; uint8_t steps, pulses, rot; };
 
-static const EuclidPreset kEuclid[] = {
+static const EuclidPreset kEuclid[] JF_FLASH(kEuclid) = {
   {"OFF",     0,  0, 0},
   {"4FLOOR",  16, 4, 0},
   {"OFFBEAT", 16, 4, 2},
@@ -295,7 +309,16 @@ struct LaneSettings {            // saved
   // --- v8: attack and decay of CV shapes, % of the cycle (50 / 50 = the whole cycle, as drawn)
   uint8_t att = 50;              // 1..100: the rising half of the shape takes this much of the cycle
   uint8_t dec = 50;              // 1..100: the falling half takes this much; the rest of the cycle rests
+  // --- v8.3: feel (TRIG, GATE and PITCH lanes with their own timing; a follower takes its leader's)
+  int8_t  nudge = 0;             // -30..30 ms: every step this much late (+) or early (-)
+  uint8_t human = 0;             // 0..30 ms: each step starts up to this much late, at random
+  // --- v8.3: CV shapes
+  uint8_t restart = 0;           // 0..100 %: chance on each beat that the cycle starts again
+  uint8_t riser = 0;             // 0 off, 1 / 2 / 3 = 1 / 2 / 4 bars: while the X lanes are out, the
+                                 // lane's level ramps from 0 up to itself over that time
 };
+static constexpr int kNudgeMax = 30, kHumanMax = 30;
+inline int RiserBars(int r) { return r <= 0 ? 0 : 1 << (r > 3 ? 2 : r - 1); }
 
 struct LaneState {               // runtime only
   uint32_t last_phase = 0;
@@ -312,6 +335,8 @@ struct LaneState {               // runtime only
   int32_t pitch_target = 0;      // raw pitch of the current note
   int64_t pitch_cur = 0;         // glided pitch, raw << 8
   uint8_t step_pos = 0;          // position in the pattern, for the display
+  uint16_t wait = 0;             // Humanize: ticks until the step that is due begins (0 = none due)
+  uint32_t ph0 = 0;              // Restart: subtracted from the phase (where the cycle last started again)
 };
 
 static constexpr int kBpm10Min = 100;    // 10.0 BPM
@@ -327,6 +352,7 @@ class Engine {
   int bpm10 = 1200;
   bool running = true;
   bool ext_sync = false;
+  uint8_t resets = 0;            // counts ResetPosition calls (wraps): MIDI out sends Start on a change
   uint8_t ext_ppqn = 1;          // clock pulses per beat (1, 2, 4, 8, 24 ...)
 
   // scaling, set by the wrapper from the real DAC range
@@ -335,17 +361,24 @@ class Engine {
 
   uint32_t beat = 0, frac = 0;
 
+  // Swing (v8.3), 50..75 %: where the second 16th of each 8th note starts, in % of the 8th. 50 is
+  // straight, 66 a triplet feel, 75 dotted. It bends the time of every lane stepping in 16ths or
+  // faster (x4, x8, x16 ...; a follower with its leader); slower lanes have no off-beat 16ths.
+  uint8_t swing = 50;
+
   // X drop: a mute group for builds. X takes every lane with xdrop out at once; a second X
   // brings them back on the next bar's 1 (every 4 beats, counted from step 1). Lanes keep
   // counting while out, so they come back in time. Not saved: the app starts with all in.
   uint8_t x_drop = 0;            // 1 = the X lanes are out
   uint8_t x_ret = 0;             // 1 = they come back on the next bar's 1
   void XPress() {
-    if (!x_drop) { x_drop = 1; x_ret = 0; }
+    if (!x_drop) { x_mark_ = 1; x_drop = 1; x_ret = 0; }   // the tick notes where (the riser counts from there)
     else if (!running) { x_drop = 0; x_ret = 0; }       // stopped: no bar to wait for
     else x_ret ^= 1;                                     // a second press while waiting cancels it
   }
   bool XOut(int l) const { return x_drop && lane[l].xdrop; }
+  // The master position as one number: whole beats in the top 32 bits.
+  uint64_t Pos() const { return (uint64_t)beat << 32 | frac; }
 
   PitchFn pitch_fn = ChromaticPitch;
 
@@ -356,6 +389,10 @@ class Engine {
   int32_t cv_in[kLanes] = {0};   // raw CV, 1536 per volt, set by the wrapper every tick
   uint32_t modded[kLanes] = {0}; // bit p set = setting p of this lane is moved by CV (for the display)
   uint8_t cv_macro[kLanes][MC_COUNT] = {};   // v8.1: each macro's CV amount on each lane, 0..100 (display)
+  // v8.3: CV on the FX sets (target kModTargetFx). fx_u[k] is how far set k is pushed, -1..1 of its
+  // whole range (the app adds u * 200 to the set's position), fx_on bit k = an input steers set k.
+  float fx_u[kFxSets] = {0.f, 0.f, 0.f};
+  uint8_t fx_on = 0;
 
   // What input s reads now, raw (1536 per volt): a jack, or a lane's output from the last tick.
   // A muted or X-dropped lane reads 0 V, so muting a lane silences its routing too.
@@ -423,13 +460,17 @@ class Engine {
       for (int p = 0; p < JM_COUNT; ++p) acc[i][p] = 0.0f;
       for (int m = 0; m < MC_COUNT; ++m) cv_macro[i][m] = 0;
     }
+    float fu[kFxSets] = {0.f, 0.f, 0.f};
+    uint8_t fon = 0;
     for (int s = 0; s < kLanes; ++s) {
       const ModSlot &m = mod[s];
-      if (m.target == 0 || m.target > kModTargetAll || m.param >= JM_COUNT) continue;
+      const bool fx = m.target == kModTargetFx && m.param < kFxSets;
+      if (!fx && (m.target == 0 || m.target > kModTargetAll || m.param >= JM_COUNT)) continue;
       cv_f_[s] += ((float)SourceRaw(s) - cv_f_[s]) * 0.25f;    // smooth ADC noise
       float u = cv_f_[s] / (5.0f * (float)raw_per_volt) * (float)m.atten * 0.05f + (float)m.offset * 0.05f;
       if (u > 1.0f) u = 1.0f;
       if (u < -1.0f) u = -1.0f;
+      if (fx) { fu[m.param] += u; fon |= (uint8_t)(1u << m.param); continue; }
       const int t0 = m.target == kModTargetAll ? 0 : m.target - 1;
       const int t1 = m.target == kModTargetAll ? kLanes - 1 : m.target - 1;
       for (int t = t0; t <= t1; ++t) {
@@ -438,6 +479,8 @@ class Engine {
         modded[t] |= (uint32_t)(1u << m.param);
       }
     }
+    for (int k = 0; k < kFxSets; ++k) fx_u[k] = fu[k];
+    fx_on = fon;
     for (int t = 0; t < kLanes; ++t) {
       for (int p = 0; p < JM_COUNT; ++p) {
         if (!(modded[t] & (1u << p))) { has_last_[t][p] = false; continue; }
@@ -506,6 +549,8 @@ class Engine {
     st[l].resync = true;
   }
 
+  // Nudge and Humanize work on step lanes (TRIG, GATE, PITCH), not on CV shapes.
+  static bool Feel(const LaneSettings &tl) { return !(tl.type == TYPE_CV && tl.shape != SHAPE_PITCH); }
   // Which lane supplies lane i's pattern and timing (itself unless it follows a
   // lane that has its own pattern).
   int LeaderOf(int i) const {
@@ -572,6 +617,7 @@ class Engine {
 
   // Back to step 1 on every lane. clear_drift = false keeps any drifted pattern (used by stop).
   void ResetPosition(bool clear_drift = true) {
+    ++resets;                                 // MIDI out (v8.3): a reset while running sends Start
     for (int i = 0; i < kLanes; ++i) anchor_key_[i] = 0;
     beat = 0; frac = 0;
     last_beat_ = 0;
@@ -587,7 +633,14 @@ class Engine {
       for (int k = 0; k < 32; ++k) pat_[i].gen[k] = 0;
       pat_[i].valid = false;
     }
-    for (int i = 0; i < kLanes; ++i) { st[i].cycle = 0; st[i].resync = true; st[i].held = st[i].prev_held = false; BeginCycle(i); }
+    for (int i = 0; i < kLanes; ++i) {
+      LaneState &s = st[i];
+      s.cycle = 0; s.resync = true; s.held = s.prev_held = false; s.wait = 0; s.ph0 = 0;
+      BeginCycle(i);
+      // a lane nudged late is still before its step 1: it starts it when its own time gets there
+      const LaneSettings &tl = eff[LeaderOf(i)];
+      if (Feel(tl) && tl.nudge > 0) { s.cycle = 0xFFFFFFFFu; s.active = false; }
+    }
   }
 
   // External clock pulse (one per call).
@@ -599,7 +652,12 @@ class Engine {
       uint32_t t = ext_ticks_ ? ext_ticks_ : 1;
       uint64_t i = (0x100000000ULL / ppqn) / t;
       // ignore silly values: keep roughly 5 BPM .. 420 BPM
-      if (i >= 20000 && i <= 1800000) { ext_inc_ = (uint32_t)i; ext_have_period_ = true; }
+      if (i >= 20000 && i <= 1800000) {
+        // MIDI clock (24 a beat) is read in the main loop, so its pulses arrive with some jitter:
+        // average the last few. A trigger clock (4 a beat) follows each pulse at once.
+        ext_inc_ = (ppqn >= 24 && ext_have_period_) ? (uint32_t)((3ULL * ext_inc_ + i) / 4) : (uint32_t)i;
+        ext_have_period_ = true;
+      }
     }
     ext_ticks_ = 0;
     if (!ext_synced_once_) { ext_synced_once_ = true; ext_idx_ = 0; }
@@ -608,6 +666,10 @@ class Engine {
   }
 
   void StopExt() { ext_synced_once_ = false; }
+
+  // MIDI clock out (v8.3): which of the 24 clocks a beat the master position is on. Counts up
+  // through the song and back to 0 at a reset or when the beat counter wraps.
+  int32_t MidiClock() const { return (int32_t)(beat * 24u + (uint32_t)(((uint64_t)frac * 24u) >> 32)); }
 
   // A rewind asked for by the screen code: done at the start of the next tick, so it never
   // happens halfway through one. 1 = back to step 1 keeping drift (stop), 2 = full reset.
@@ -637,7 +699,8 @@ class Engine {
     }
     ++ticks;
     entropy_ = entropy_ * 1664525u + 1013904223u + (uint32_t)cv_in[ticks & 7];   // ADC noise in
-    if (beat != last_beat_) {                // a new beat
+    new_beat_ = beat != last_beat_;
+    if (new_beat_) {                         // a new beat
       last_beat_ = beat;
       if ((beat & 3) == 0) {                 // the bar's 1: X return, new seeds, bank switches
         if (x_ret) { x_drop = 0; x_ret = 0; }
@@ -649,6 +712,14 @@ class Engine {
       if (BarWork()) { ApplyBar(); for (int i = 0; i < kLanes; ++i) BeginCycle(i); }
     }
     if ((mod_div_++ & 7) == 0) ApplyMods();
+    // swing and the X riser, worked out once per tick for every lane
+    swing_at_ = swing > 50 ? (uint32_t)(((uint64_t)(swing > 75 ? 75 : swing) << 31) / 100) : 0;
+    if (x_mark_) { x_mark_ = 0; x_at_ = Pos(); }
+    if (x_drop) {                            // beats since X, 16.16, held at 16 (the longest riser)
+      const uint64_t span = (uint64_t)kSuperBeats << 32, now = Pos();
+      const uint64_t d = (now >= x_at_ ? now - x_at_ : now + span - x_at_) >> 16;
+      x_beats_ = d > (16u << 16) ? (16u << 16) : (uint32_t)d;
+    }
     for (int i = 0; i < kLanes; ++i) UpdateLane(i);
   }
   uint32_t last_beat_ = 0;
@@ -704,8 +775,8 @@ class Engine {
 
   // Preset kits: whole-engine starting points.
   //   kit 0  DRUMS   4 trigger lanes (euclid presets) + 4 CV lanes (LFO / random)
-  //   kit 1  ACID    a 3PO gate + its PITCH lane (lane 2 follows lane 1) + 2 trigger
-  //                  lanes + 4 CV lanes
+  //   kit 1  ACID    a 3PO gate + its PITCH lane (lane 2 follows lane 1) + a backbeat and a
+  //                  4FLOOR kick (lanes 3 and 4) + 4 CV lanes
   static constexpr int kNumKits = 2;
   static const char *KitName(int k) { return k == 1 ? "ACID" : "DRUMS"; }
 
@@ -714,7 +785,7 @@ class Engine {
 
   FLASHMEM void LoadKit(int k) {
     struct K { uint8_t type, shape; int n, d; uint8_t pre, w; int8_t lv, off; uint8_t prob; };
-    static const K kit[kLanes] = {
+    static const K kit[kLanes] JF_FLASH(kit) = {
       {TYPE_TRIG, SHAPE_GATE,       4, 1, 1, 10, 50, 0, 100},   // kick: 4-on-floor on 16ths
       {TYPE_TRIG, SHAPE_GATE,       4, 1, 2, 10, 50, 0, 100},   // offbeat hat
       {TYPE_TRIG, SHAPE_GATE,       4, 1, 3, 10, 50, 0, 100},   // backbeat
@@ -755,6 +826,8 @@ class Engine {
       p.scale = acid_scale;
       p.ratio = g.ratio;
       lane[2].ratio = (uint8_t)FindRatio(4, 1);
+      ApplyPreset(3, 1);                     // v8.3: lane 4 a kick on every beat (4FLOOR), every one plays
+      lane[3].prob = 100;
       for (int i = 0; i < kLanes; ++i) st[i].resync = true;
     }
   }
@@ -766,6 +839,29 @@ class Engine {
     if (!c.valid) return false;
     gate = c.gate; acc = c.acc; tie = c.tie; len = c.len; pos = st[l].step_pos;
     return true;
+  }
+
+  // Saving (v8.3): a locked lane's pattern as it is, drift included, so a load plays it exactly.
+  struct PatternSave { uint32_t gate, acc, tie; uint8_t len; uint16_t seed; uint8_t gen[32]; };
+  bool GetPattern(int l, PatternSave &o) const {
+    const PatCache &c = pat_[l];
+    if (!lane[l].lock || !c.valid) return false;
+    o.gate = c.gate; o.acc = c.acc; o.tie = c.tie; o.len = c.len; o.seed = c.seed;
+    for (int k = 0; k < 32; ++k) o.gen[k] = c.gen[k];
+    return true;
+  }
+  void ForgetPatterns() {
+    for (int i = 0; i < kLanes; ++i) {
+      pat_[i].valid = false; pat_[i].last_adv = 0xFFFFFFFFu;
+      for (int k = 0; k < 32; ++k) pat_[i].gen[k] = 0;
+    }
+  }
+  void SetPattern(int l, const PatternSave &in) {
+    PatCache &c = pat_[l];
+    c.gate = in.gate; c.acc = in.acc; c.tie = in.tie; c.seed = in.seed;
+    c.len = (uint8_t)(in.len < 1 ? 1 : (in.len > 32 ? 32 : in.len));
+    for (int k = 0; k < 32; ++k) c.gen[k] = in.gen[k];
+    c.key = PatKey(lane[l], l); c.valid = true; c.last_adv = 0xFFFFFFFFu;
   }
 
   // For the pattern view of a PITCH lane: the scale degree (0..RG) and octave jump (-1, 0, +1)
@@ -789,6 +885,11 @@ class Engine {
 
  private:
   uint32_t mod_div_ = 0;
+  bool new_beat_ = false;                     // this tick is the first of a beat (Restart)
+  uint32_t swing_at_ = 0;                     // where the off-beat 16th starts in an 8th (2^31 = the 8th), 0 = straight
+  volatile uint8_t x_mark_ = 0;               // X was pressed: the next tick sets x_at_
+  uint64_t x_at_ = 0;                         // where X took the lanes out (Pos)
+  uint32_t x_beats_ = 0;                      // beats since then, 16.16 (the riser)
   uint32_t entropy_ = 0x6A09E667u, rolls_ = 0;
   uint16_t pend_seed_[kLanes] = {0};
   uint8_t pend_[kLanes] = {0};
@@ -851,6 +952,7 @@ class Engine {
       case JM_SKEW:    return l.skew;
       case JM_ATTACK:  return l.att;
       case JM_DECAY:   return l.dec;
+      case JM_DRIFT:   return l.drift;
       default:          return 0;
     }
   }
@@ -874,6 +976,7 @@ class Engine {
       case JM_SKEW:    l.skew = (int8_t)v; break;
       case JM_ATTACK:  l.att = (uint8_t)v; break;
       case JM_DECAY:   l.dec = (uint8_t)v; break;
+      case JM_DRIFT:   l.drift = (uint8_t)v; break;
       default: break;
     }
   }
@@ -1052,26 +1155,68 @@ class Engine {
   mutable uint32_t anchor_key_[kLanes] = {0};
   mutable uint32_t anchor_mask_[kLanes] = {0};
 
+  // Beats per tick, 2^32 = one beat, as the clock runs now (internal or external).
+  uint32_t CurInc() const { return (ext_sync && ext_have_period_) ? ext_inc_ : inc_; }
+  // Swing: bends the time inside each 8th note so its second 16th starts at swing_at_ instead of
+  // halfway. Both 16ths still fill the 8th, and the 8th notes themselves do not move.
+  uint32_t SwingWarp(uint32_t f) const {
+    const uint32_t half = f & 0x80000000u, x = f & 0x7FFFFFFFu;
+    const uint64_t a = swing_at_;
+    const uint64_t w = x < a ? (uint64_t)x * 0x40000000u / a
+                             : 0x40000000u + (uint64_t)(x - a) * 0x40000000u / (0x80000000u - a);
+    return half | (uint32_t)w;
+  }
+  // The step that is due starts now.
+  void Begin(int i) {
+    LaneState &s = st[i];
+    s.prev_held = s.held;
+    ++s.cycle;
+    BeginCycle(i);
+    s.since = 0;
+    s.wait = 0;
+  }
+
   void UpdateLane(int i) {
     const LaneSettings &ls = eff[i];
     LaneState &s = st[i];
-    const LaneSettings &tl = eff[LeaderOf(i)];                // timing comes from the leader
+    const int pl = LeaderOf(i);
+    const LaneSettings &tl = eff[pl];                         // timing comes from the leader
     const Ratio &r = kRatios[tl.ratio];
-    uint32_t ph = LanePhase(beat, frac, r.num, r.den);
+    const bool cvshape = ls.type == TYPE_CV && ls.shape != SHAPE_PITCH;
+    const bool feel = Feel(tl);
+    uint32_t b = beat, f = frac;
+    if (feel && tl.nudge) {                  // the lane's time runs this far behind (late) or ahead
+      const int64_t span = (int64_t)kSuperBeats << 32;
+      int64_t pos = (int64_t)Pos() - (int64_t)tl.nudge * 50 * (int64_t)CurInc() / 3;   // ms * 1000 / 60 us ticks
+      if (pos < 0) pos += span; else if (pos >= span) pos -= span;
+      b = (uint32_t)(pos >> 32); f = (uint32_t)pos;
+    }
+    if (swing_at_ && r.den == 1 && r.num >= 4 && !(r.num & (r.num - 1))) f = SwingWarp(f);   // x4, x8 ...
+    uint32_t ph = LanePhase(b, f, r.num, r.den);
     ph += (uint32_t)(((uint64_t)tl.phase * 0xFFFFFFFFULL) / 100);   // phase offset
+    ph -= s.ph0;
+    // Restart: on each beat a CV shape with its own timing may start its cycle again from here
+    const bool restart = new_beat_ && running && cvshape && pl == i && ls.restart
+                         && Rand32(ls.seed, i, beat, 31) % 100u < ls.restart;
+    if (restart) { s.ph0 += ph; ph = 0; }
     if (s.resync) {
       s.resync = false;
       s.since = 0;
-    } else if (ph < s.last_phase) {
-      s.prev_held = s.held;
-      ++s.cycle;
-      BeginCycle(i);
-      s.since = 0;
+      s.wait = 0;
+    } else if (restart || (ph < s.last_phase && s.last_phase - ph > 0x80000000u)) {   // a new cycle
+      if (s.wait) Begin(i);                  // a step still waiting for Humanize starts first
+      const uint32_t w = feel && tl.human ? Rand32(1, pl, s.cycle + 1, 30) % ((uint32_t)tl.human * 50u / 3u + 1u) : 0;
+      if (w) s.wait = (uint16_t)w;           // Humanize: this step starts w ticks late (a follower the same)
+      else Begin(i);
+    } else if (s.wait) {
+      if (--s.wait == 0) Begin(i);
     } else if (s.since < 0xFFFFFFF0u) {
       ++s.since;
     }
     s.last_phase = ph;
     s.phase = ph;
+    const bool waiting = s.wait != 0;        // the last step has ended, the next one has not begun
+    if (waiting && cvshape) return;          // a CV shape holds its value
 
     const bool on = running && !ls.mute && !(x_drop && ls.xdrop);
     const int64_t fs = (int64_t)raw_per_volt * 10;
@@ -1089,7 +1234,7 @@ class Engine {
     } else if (ls.type == TYPE_CV) {
       int32_t v = 0;
       if (on && s.active) v = EvalShape(ls, s, ph);
-      o = (int64_t)ls.offset * fs / 100 + ((int64_t)ls.level * fs / 100) * v / 32767;
+      o = (int64_t)ls.offset * fs / 100 + ((int64_t)ls.level * fs / 100) * LevelGain(i) / 65536 * v / 32767;
     } else {
       // TRIG and GATE: a gate with an optional accent (double level, like TB-3PO's 3 V / 6 V)
       bool high = false;
@@ -1098,11 +1243,11 @@ class Engine {
         if (ls.type == TYPE_TRIG) {
           // width is milliseconds; never longer than half a step
           const uint32_t max_ticks = (uint32_t)ls.width * 50u / 3u;     // ms * 1000 / 60 us
-          high = s.since < max_ticks && p < 0.5f;
+          high = !waiting && s.since < max_ticks && p < 0.5f;
         } else {
           float w = ls.width / 100.0f;
           if (w < 0.01f) w = 0.01f;
-          high = s.held || p < w;
+          high = s.held || (!waiting && p < w);   // waiting: only a tie holds on
         }
       }
       int lv = ls.level;
@@ -1114,8 +1259,15 @@ class Engine {
     out[i] = (int32_t)o;
   }
 
-  // Shape value in Q15. Unipolar shapes return 0..32767, bipolar -32767..32767.
  public:
+  // Riser: how much of its level a CV shape plays now, 65536 = all. Below 65536 only while the X
+  // lanes are out and it has a riser (it then ramps from 0 over its bars).
+  int32_t LevelGain(int l) const {
+    const LaneSettings &ls = eff[l];
+    if (!x_drop || !ls.riser || ls.type != TYPE_CV || ls.shape == SHAPE_PITCH) return 65536;
+    const uint32_t g = x_beats_ / (4u * (uint32_t)RiserBars(ls.riser));
+    return g > 65536u ? 65536 : (int32_t)g;
+  }
   // One point of a CV shape, -32767..32767, at phase ph of the cycle. Also used by the scope.
   // Attack and decay (% of the cycle) set where the shape runs: its first half (the rise)
   // takes the first `att` %, its second half (the fall) the next `dec` %, and for the rest of
