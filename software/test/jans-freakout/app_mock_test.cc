@@ -21,8 +21,13 @@ static void Dump(AppJansFreakout &app, const char *title) {
 }
 static void Enc(AppJansFreakout &a, bool left, int v) { UI::Event e{UI::EVENT_ENCODER, (uint16_t)(left ? OC::CONTROL_ENCODER_L : OC::CONTROL_ENCODER_R), v}; a.HandleEncoderEvent(e); }
 static void Btn(AppJansFreakout &a, int c);
-// v8.0: B steps one flat page list (PLAY SOUND PATTERN [SCOPE] MOD CV GLOBAL); press B until `page` (and lane page `lp`)
+// B steps one flat page list (PLAY SOUND PATTERN [SCOPE] MOD GLOBAL); press B until `page` (and lane page `lp`).
+// The CV settings sit under MOD (v8.4): a right press on the MOD page's row opens them.
 static void To(AppJansFreakout &a, int page, int lp = -1) {
+  if (page == AppJansFreakout::PAGE_CV) {
+    if (a.page == page) return;
+    To(a, AppJansFreakout::PAGE_LANE, AppJansFreakout::LP_MOD); Btn(a, OC::CONTROL_BUTTON_R);
+  }
   for (int i = 0; i < 8 && !(a.page == page && (lp < 0 || a.lane_page == lp)); ++i) Btn(a, OC::CONTROL_BUTTON_B);
   CHECK(a.page == page && (lp < 0 || a.lane_page == lp), "could not reach page %d / lane page %d", page, lp); }
 static void GoTo(AppJansFreakout &a, int param) {       // the lane page that holds `param`, then the cursor onto it
@@ -246,9 +251,8 @@ int main() {
     // input 3 -> lane 5, DENSITY... pick LEVEL: lane 5 is a sine at 100 %, so use lane 1 (TRIG, level 50)
     Enc(a9, true, 1); Enc(a9, true, 1);                             // input 3
     CHECK(a9.cv_sel == 2, "cv_sel %d", a9.cv_sel);
-    Enc(a9, false, 1);                                              // v8.2: cursor SR -> TG
-    Btn(a9, OC::CONTROL_BUTTON_R); Enc(a9, false, 1); Btn(a9, OC::CONTROL_BUTTON_R);          // TG: OFF -> L1
-    CHECK(a9.engine.mod[2].target == 1, "target %d", a9.engine.mod[2].target);
+    Enc(a9, false, 1);                                              // cursor SR -> TG
+    CHECK(a9.engine.mod[2].target == 1 && a9.engine.mod[0].target == 0, "a free input shows up aimed at lane 1, input 1 free again (%d %d)", a9.engine.mod[2].target, a9.engine.mod[0].target);
     Enc(a9, false, 1);                                              // cursor -> PM
     Btn(a9, OC::CONTROL_BUTTON_R);
     for (int i = 0; i < jf::JM_LEVEL; ++i) Enc(a9, false, 1);      // DN -> ... -> LV
@@ -522,11 +526,11 @@ int main() {
   // ---- lane pages SOUND / PATTERN / MOD, hold to mute (v6.4) --------------------------------
   { static AppJansFreakout q; q.Init(); q.engine.running = true; OC::IOFrame g; To(q, AppJansFreakout::PAGE_LANE, AppJansFreakout::LP_SOUND);
     auto has = [&](const char *txt) { screen().clear(); q.DrawMenu(); for (auto &row : screen().text) if (row.find(txt) != std::string::npos) return true; return false; };
-    // header: Jan's FO + one square per page, the filled one = this page (v8.0: 6 on a TRIG lane, 5 px apart)
+    // header: Jan's FO + one square per page, the filled one = this page (5 on a TRIG lane, 5 px apart)
     auto dot = [&](int p) { screen().clear(); q.DrawMenu(); const int x = AppJansFreakout::kPageDotX + p * 5;
       return screen().px[4][x + 1] == '#' ? 2 : (screen().px[3][x] == '#' ? 1 : 0); };   // 2 filled, 1 frame, 0 none
-    auto onpage = [&](int p) { for (int k = 0; k < 6; ++k) if (dot(k) != (k == p ? 2 : 1)) return false; return dot(6) == 0; };
-    CHECK(q.lane_page == AppJansFreakout::LP_SOUND && has("Jan's FO") && onpage(1), "SOUND: second of six squares filled");
+    auto onpage = [&](int p) { for (int k = 0; k < 5; ++k) if (dot(k) != (k == p ? 2 : 1)) return false; return dot(5) == 0; };
+    CHECK(q.lane_page == AppJansFreakout::LP_SOUND && has("Jan's FO") && onpage(1), "SOUND: second of five squares filled");
     Press(q, OC::CONTROL_BUTTON_B); CHECK(q.lane_page == AppJansFreakout::LP_PATTERN && onpage(2), "B -> PATTERN, third square");
     Press(q, OC::CONTROL_BUTTON_B); CHECK(q.lane_page == AppJansFreakout::LP_MOD && onpage(3), "B -> MOD (no SCOPE on TRIG), fourth square");
     Press(q, OC::CONTROL_BUTTON_A); Press(q, OC::CONTROL_BUTTON_A); CHECK(q.page == AppJansFreakout::PAGE_LANE && q.lane_page == AppJansFreakout::LP_SOUND && onpage(1), "A, A: back to SOUND");
@@ -549,17 +553,22 @@ int main() {
     Btn(q, OC::CONTROL_BUTTON_L);
     CHECK(q.engine.lane[0].mute == 1 && q.lane_page == AppJansFreakout::LP_SOUND, "v7.5: a short left press does nothing on a lane page");
     Hold(q, OC::CONTROL_BUTTON_L); CHECK(q.engine.lane[0].mute == 0, "hold again unmutes");
-    // MOD page on lane 3: take input 1 for DN, set 50 % and +20 %
+    // MOD page on lane 3 (v8.4: a picker; a right press opens the input's CV settings, a left press comes back)
     Enc(q, true, 1); Enc(q, true, 1);                                   // lane 3
     To(q, AppJansFreakout::PAGE_LANE, AppJansFreakout::LP_MOD);       // SOUND -> PATTERN -> MOD
     CHECK(q.lane_page == AppJansFreakout::LP_MOD && q.lane_sel == 2, "on lane 3 MOD");
     CHECK(has("1 --"), "input 1 starts free");
-    Btn(q, OC::CONTROL_BUTTON_R); Enc(q, false, 1); Btn(q, OC::CONTROL_BUTTON_R);          // field 0: OFF -> DN
-    CHECK(q.engine.mod[0].target == 3 && q.engine.mod[0].param == jf::JM_DENSITY, "input 1 -> lane 3 DN (%d, %d)", q.engine.mod[0].target, q.engine.mod[0].param);
-    Enc(q, false, 1); Btn(q, OC::CONTROL_BUTTON_R); Enc(q, false, -10); Btn(q, OC::CONTROL_BUTTON_R);   // AT 100 -> 50
+    Btn(q, OC::CONTROL_BUTTON_R);
+    CHECK(q.page == AppJansFreakout::PAGE_CV && q.cv_sel == 0 && q.engine.mod[0].target == 3, "right press opens input 1, aimed at lane 3");
+    Btn(q, OC::CONTROL_BUTTON_L);
+    CHECK(q.page == AppJansFreakout::PAGE_LANE && q.lane_page == AppJansFreakout::LP_MOD && q.engine.mod[0].target == 0 && has("1 --"), "left press: back, and an untouched input is free again");
+    Btn(q, OC::CONTROL_BUTTON_R); q.cv_cursor = AppJansFreakout::C_ATTEN;
+    Btn(q, OC::CONTROL_BUTTON_R); Enc(q, false, -10); Btn(q, OC::CONTROL_BUTTON_R);   // AT 100 -> 50
     Enc(q, false, 1); Btn(q, OC::CONTROL_BUTTON_R); Enc(q, false, 4); Btn(q, OC::CONTROL_BUTTON_R);     // OS +20
-    CHECK(q.engine.mod[0].atten == 10 && q.engine.mod[0].offset == 4, "AT %d OS %d", q.engine.mod[0].atten, q.engine.mod[0].offset);
-    CHECK(has("1 DN") && has("A50") && has("O+20"), "MOD row shows 1 DN A50 O+20");
+    Btn(q, OC::CONTROL_BUTTON_L);
+    CHECK(q.engine.mod[0].target == 3 && q.engine.mod[0].param == jf::JM_DENSITY && q.engine.mod[0].atten == 10 && q.engine.mod[0].offset == 4,
+          "input 1 -> lane 3 DN, AT %d OS %d", q.engine.mod[0].atten, q.engine.mod[0].offset);
+    CHECK(q.page == AppJansFreakout::PAGE_LANE && q.mod_cursor == 0 && has("1 DN") && has("A50") && has("O+20"), "back on row 1: 1 DN A50 O+20");
     // other inputs: one on lane 5, one on ALL lanes
     q.engine.mod[1].target = 5; q.engine.mod[1].param = jf::JM_LEVEL;
     q.engine.mod[2].target = jf::kModTargetAll; q.engine.mod[2].param = jf::JM_SEED;
@@ -568,17 +577,25 @@ int main() {
     // the edit really moves lane 3: no cable, OS +20 % of DN's range 0..7 -> +1.4 -> DN 0 + 1.4
     for (int k = 0; k < 3000; ++k) q.Process(&g);
     CHECK(q.engine.eff[2].density == 1 || q.engine.eff[2].density == 2, "lane 3 density moved by the offset (0 + 20 %% of 0..7): %d", q.engine.eff[2].density);
-    // field 0 back to OFF frees the input
-    q.mod_cursor = 0; Btn(q, OC::CONTROL_BUTTON_R); for (int k = 0; k < 20; ++k) Enc(q, false, -1); Btn(q, OC::CONTROL_BUTTON_R);
-    CHECK(q.engine.mod[0].target == 0, "turning to OFF frees input 1 (target %d)", q.engine.mod[0].target);
-    // choosing a setting on an input owned by lane 5 takes it for this lane; ALL stays ALL
-    q.mod_cursor = 3; Btn(q, OC::CONTROL_BUTTON_R); Enc(q, false, 1); Btn(q, OC::CONTROL_BUTTON_R);
-    CHECK(q.engine.mod[1].target == 3, "input 2 taken for lane 3 (target %d)", q.engine.mod[1].target);
-    q.mod_cursor = 6; Btn(q, OC::CONTROL_BUTTON_R); Enc(q, false, 1); Btn(q, OC::CONTROL_BUTTON_R);
-    CHECK(q.engine.mod[2].target == jf::kModTargetAll && q.engine.mod[2].param == jf::JM_BANK, "ALL input keeps ALL, setting SD -> BK (%d, %d)", q.engine.mod[2].target, q.engine.mod[2].param);
+    // opening an input that steers another lane, or ALL, changes nothing
+    Enc(q, false, 1); Btn(q, OC::CONTROL_BUTTON_R); Btn(q, OC::CONTROL_BUTTON_L);
+    Enc(q, false, 1); Btn(q, OC::CONTROL_BUTTON_R); Btn(q, OC::CONTROL_BUTTON_L);
+    CHECK(q.engine.mod[1].target == 5 && q.engine.mod[2].target == jf::kModTargetAll && q.engine.mod[2].param == jf::JM_SEED, "opening L5 and ALL inputs keeps them");
+    // TG to OFF in the CV settings frees the input
+    q.mod_cursor = 0; Btn(q, OC::CONTROL_BUTTON_R); q.cv_cursor = AppJansFreakout::C_TARGET;
+    Btn(q, OC::CONTROL_BUTTON_R); for (int k = 0; k < 20; ++k) Enc(q, false, -1); Btn(q, OC::CONTROL_BUTTON_R); Btn(q, OC::CONTROL_BUTTON_L);
+    CHECK(q.engine.mod[0].target == 0 && has("1 --"), "TG OFF frees input 1 (target %d)", q.engine.mod[0].target);
+    // the left knob steps the inputs in the CV settings; back lands on the last one's row
+    Btn(q, OC::CONTROL_BUTTON_R); Enc(q, true, 1); Enc(q, true, 1); Enc(q, true, 1);
+    CHECK(q.cv_sel == 3 && q.engine.mod[0].target == 0 && q.engine.mod[3].target == 3, "left knob: input 4, the free ones it passed are free again");
+    Btn(q, OC::CONTROL_BUTTON_L); CHECK(q.mod_cursor == 3 && q.engine.mod[3].target == 0, "back on row 4");
+    // B from the CV settings goes on as from MOD (to GLOBAL); the input is left as it was
+    Btn(q, OC::CONTROL_BUTTON_R); Press(q, OC::CONTROL_BUTTON_B);
+    CHECK(q.page == AppJansFreakout::PAGE_GLOBAL && q.engine.mod[3].target == 0, "B from the CV settings: GLOBAL");
+    To(q, AppJansFreakout::PAGE_LANE, AppJansFreakout::LP_MOD);
     // the cursor scrolls through all 8 inputs without drawing off screen
     for (int k = 0; k < 30; ++k) { Enc(q, false, 1); screen().clear(); q.DrawMenu(); }
-    CHECK(q.mod_cursor == 23 && has("8 "), "MOD cursor reaches input 8 field 3 (%d)", q.mod_cursor);
+    CHECK(q.mod_cursor == 7 && has("8 "), "MOD cursor reaches input 8 (%d)", q.mod_cursor);
     // a follower's PATTERN page only shows FL
     { int8_t b[AppJansFreakout::P_COUNT]; q.engine.lane[3].follow = 1;
       int nb = q.BuildList(3, b, AppJansFreakout::LP_PATTERN);
@@ -591,15 +608,15 @@ int main() {
     CHECK(k.page == A::PAGE_PLAY, "the app opens on PLAY");
     Zp(k); for (int i = 0; i < 30000; ++i) k.Process(&g);
     const uint32_t b0 = k.engine.beat;
-    // B: PLAY SOUND PATTERN MOD CV GLOBAL PLAY on a TRIG lane (no SCOPE)
-    const int fwdP[6] = { A::PAGE_LANE, A::PAGE_LANE, A::PAGE_LANE, A::PAGE_CV, A::PAGE_GLOBAL, A::PAGE_PLAY };
-    const int fwdL[6] = { A::LP_SOUND, A::LP_PATTERN, A::LP_MOD, -1, -1, -1 };
-    for (int i = 0; i < 6; ++i) { Press(k, OC::CONTROL_BUTTON_B);
+    // B: PLAY SOUND PATTERN MOD GLOBAL PLAY on a TRIG lane (no SCOPE)
+    const int fwdP[5] = { A::PAGE_LANE, A::PAGE_LANE, A::PAGE_LANE, A::PAGE_GLOBAL, A::PAGE_PLAY };
+    const int fwdL[5] = { A::LP_SOUND, A::LP_PATTERN, A::LP_MOD, -1, -1 };
+    for (int i = 0; i < 5; ++i) { Press(k, OC::CONTROL_BUTTON_B);
       CHECK(k.page == fwdP[i] && (fwdL[i] < 0 || k.lane_page == fwdL[i]), "B step %d on a TRIG lane (page %d, lane page %d)", i + 1, k.page, k.lane_page); }
     // A: the same list backwards
-    const int bckP[6] = { A::PAGE_GLOBAL, A::PAGE_CV, A::PAGE_LANE, A::PAGE_LANE, A::PAGE_LANE, A::PAGE_PLAY };
-    const int bckL[6] = { -1, -1, A::LP_MOD, A::LP_PATTERN, A::LP_SOUND, -1 };
-    for (int i = 0; i < 6; ++i) { Press(k, OC::CONTROL_BUTTON_A);
+    const int bckP[5] = { A::PAGE_GLOBAL, A::PAGE_LANE, A::PAGE_LANE, A::PAGE_LANE, A::PAGE_PLAY };
+    const int bckL[5] = { -1, A::LP_MOD, A::LP_PATTERN, A::LP_SOUND, -1 };
+    for (int i = 0; i < 5; ++i) { Press(k, OC::CONTROL_BUTTON_A);
       CHECK(k.page == bckP[i] && (bckL[i] < 0 || k.lane_page == bckL[i]), "A step %d on a TRIG lane (page %d, lane page %d)", i + 1, k.page, k.lane_page); }
     k.Process(&g);
     CHECK(k.engine.running && k.engine.beat >= b0, "page buttons never restart or stop");
@@ -610,14 +627,14 @@ int main() {
     Press(k, OC::CONTROL_BUTTON_B); CHECK(k.lane_page == A::LP_MOD, "SCOPE -> MOD");
     Press(k, OC::CONTROL_BUTTON_A); CHECK(k.lane_page == A::LP_SCOPE, "A: MOD -> SCOPE");
     Press(k, OC::CONTROL_BUTTON_A); CHECK(k.lane_page == A::LP_PATTERN, "A: SCOPE -> PATTERN");
-    // squares: 7 on a CV lane, 6 on a TRIG lane; the filled one follows the page
+    // squares: 6 on a CV lane, 5 on a TRIG lane; the filled one follows the page
     auto sq = [&](int i) { screen().clear(); k.DrawMenu(); const int x = A::kPageDotX + i * 5;
       return screen().px[4][x + 1] == '#' ? 2 : (screen().px[3][x] == '#' ? 1 : 0); };
-    { bool ok = true; for (int i = 0; i < 7; ++i) ok &= sq(i) == (i == 2 ? 2 : 1); ok &= sq(7) == 0;
-      CHECK(ok, "CV lane, PATTERN: 7 squares, the third filled"); }
-    k.lane_sel = 0;
     { bool ok = true; for (int i = 0; i < 6; ++i) ok &= sq(i) == (i == 2 ? 2 : 1); ok &= sq(6) == 0;
-      CHECK(ok, "TRIG lane, PATTERN: 6 squares, the third filled"); }
+      CHECK(ok, "CV lane, PATTERN: 6 squares, the third filled"); }
+    k.lane_sel = 0;
+    { bool ok = true; for (int i = 0; i < 5; ++i) ok &= sq(i) == (i == 2 ? 2 : 1); ok &= sq(5) == 0;
+      CHECK(ok, "TRIG lane, PATTERN: 5 squares, the third filled"); }
     // a long A or B press does nothing
     { UI::Event d{UI::EVENT_BUTTON_DOWN, (uint16_t)OC::CONTROL_BUTTON_A, 0}, lp{UI::EVENT_BUTTON_LONG_PRESS, (uint16_t)OC::CONTROL_BUTTON_A, 0},
         lr{UI::EVENT_BUTTON_LONG_RELEASE, (uint16_t)OC::CONTROL_BUTTON_A, 0};
@@ -707,9 +724,9 @@ int main() {
   { static AppJansFreakout v1; v1.Init(); To(v1, AppJansFreakout::PAGE_CV);
     auto sq = [&](int i) { screen().clear(); v1.DrawMenu(); const int x = AppJansFreakout::kPageDotX + i * 5; return screen().px[4][x + 1] == '#'; };
     { bool txt = false; for (auto &row : screen().text) txt |= row.find("Jan's FO") != std::string::npos;
-      CHECK(txt && sq(4) && !sq(3) && !sq(5), "CV page header: Jan's FO, fifth square filled"); }
+      CHECK(txt && sq(3) && !sq(2) && !sq(4), "CV settings header: Jan's FO, the MOD square (fourth) filled"); }
     Btn(v1, OC::CONTROL_BUTTON_DOWN);
-    CHECK(v1.page == AppJansFreakout::PAGE_GLOBAL && sq(5) && !sq(4), "GLOBAL page header: sixth square filled");
+    CHECK(v1.page == AppJansFreakout::PAGE_GLOBAL && sq(4) && !sq(3), "GLOBAL page header: fifth square filled");
     // SYNC MIDI's MIDI stays clear of the run mark (x 122)
     v1.engine.ext_sync = true; v1.engine.ext_ppqn = 24; screen().clear(); v1.DrawMenu();
     { int last = -1; for (int x = 0; x < 121; ++x) for (int y = 0; y < 9; ++y) if (screen().px[y][x] == '#') last = x;

@@ -1,6 +1,7 @@
 // Freakout FX - connects the plain C++ core to the Teensy audio system,
 // and the switch that gives the main outputs to either Quadrants or FX.
 #pragma once
+#include <stdlib.h>
 #include <string.h>
 #include "../extern/f32/AudioStream_F32.h"
 #include "FX_DSP.h"
@@ -48,6 +49,7 @@ public:
     beat_s_ = beat_s;
   }
   bool has_memory() const { return echo_ && rep_; }
+  bool has_reverb() const { return core.has_reverb(); }
   void SetActive(bool on) {
     if (on) {
       tail_ = 0;
@@ -67,10 +69,13 @@ public:
   ~AudioFx() {
     if (echo_) extmem_free(echo_);
     if (rep_) extmem_free(rep_);
+    if (rv_) free(rv_);
   }
 
 private:
-  // Taken on first use and kept. PSRAM if fitted (longer times), otherwise ordinary RAM.
+  // Taken on first use and kept. PSRAM if fitted (longer times), otherwise ordinary RAM. The reverb
+  // (about 100 KB) reads its lines at random every sample, so it takes ordinary RAM (RAM2, fast):
+  // there is room for it only when PSRAM holds the echo and the repeat.
   void Allocate() {
     if (tried_) return;
     tried_ = true;
@@ -80,10 +85,15 @@ private:
     echo_ = static_cast<int16_t *>(extmem_malloc(echo_len * sizeof(int16_t)));
     rep_ = static_cast<int16_t *>(extmem_malloc(rep_frames * 2 * sizeof(int16_t)));
     core.SetBuffers(echo_, echo_len, rep_, rep_frames);
+    if (external_psram_size) {
+      const int rv_len = Plate::BufferSamples(sr);
+      rv_ = static_cast<int16_t *>(malloc(rv_len * sizeof(int16_t)));
+      core.SetReverb(rv_, rv_ ? rv_len : 0);
+    }
   }
 
   Params params;
-  int16_t *echo_ = nullptr, *rep_ = nullptr;
+  int16_t *echo_ = nullptr, *rep_ = nullptr, *rv_ = nullptr;
   bool tried_ = false;
   volatile bool throwing_ = false, repeating_ = false;
   volatile float beat_s_ = 0.5f;

@@ -49,7 +49,7 @@
 #define FLASHMEM            // on the PC; on the Teensy it places code in flash, not RAM1
 #endif
 // Name and kit tables the screen and the settings code read (never the tick): in flash on the
-// Teensy (v8.3), where const data would otherwise sit in RAM1. Flash is read directly there. Each
+// Teensy, where const data would otherwise sit in RAM1. Flash is read directly there. Each
 // gets its own .progmem.* section (the linker collects them all), so a table inside an inline
 // function and one outside it never share a section.
 #if defined(__IMXRT1062__)
@@ -71,7 +71,7 @@ enum Shape : uint8_t {
   SHAPE_TRIANGLE, SHAPE_TRAPEZOID, SHAPE_SINE, SHAPE_HUMP,
   SHAPE_EXP_ENV, SHAPE_LOG_ENV, SHAPE_RANDOM, SHAPE_SMOOTH_RANDOM,
   SHAPE_PITCH,                  // CV lanes only: a seeded melody quantized to the lane's scale
-  // v7.0, added after PITCH so saved shape numbers keep their meaning (the screen lists them
+  // added after PITCH so saved shape numbers keep their meaning (the screen lists them
   // in kShapeOrder instead):
   SHAPE_RAMP_UP, SHAPE_RAMP_DOWN,   // -1 to +1 and +1 to -1 over the cycle
   SHAPE_SQUARE,                     // +1 for WD % of the cycle, then -1
@@ -123,8 +123,8 @@ enum ModParam : uint8_t {
   JM_DENSITY, JM_RANGE, JM_PROB, JM_LEVEL, JM_OFFSET, JM_WIDTH,
   JM_SLEW, JM_ACCENT, JM_TIE, JM_PULSES, JM_SEED, JM_BANK,
   JM_OCTJ, JM_REPEAT, JM_BIAS, JM_SKEW, JM_ATTACK, JM_DECAY,
-  JM_DRIFT,                                    // v8.3 (saves before format 10 had the macros one lower)
-  JM_ENERGY, JM_CHAOS, JM_SPACE, JM_FOCUS,     // v8.1: the four macros (see "macros" below)
+  JM_DRIFT,                                    // (saves before format 10 had the macros one lower)
+  JM_ENERGY, JM_CHAOS, JM_SPACE, JM_FOCUS,     // the four macros (see "macros" below)
   JM_COUNT
 };
 static constexpr int JM_MACRO0 = JM_ENERGY;   // the first macro; macro m is JM_MACRO0 + m
@@ -139,8 +139,8 @@ static const ModInfo kModInfo[JM_COUNT] = {
   {"OJ", 0, 100}, {"RP", 0, 100}, {"BI", 0, 100},
   {"SK", -100, 100},  // skew of a CV shape
   {"AK", 1, 100}, {"DK", 1, 100},  // attack and decay of a CV shape, % of the cycle
-  {"DR", 0, 100},     // drift of a 3PO pattern (v8.3)
-  // v8.1 macros: CV pushes the played settings toward the macro's aims, 0..100 % (+5 V at A100 = 100 %).
+  {"DR", 0, 100},     // drift of a 3PO pattern
+  // macros: CV pushes the played settings toward the macro's aims, 0..100 % (+5 V at A100 = 100 %).
   // Below 0 V does nothing: a macro amount has no negative side.
   {"EN", 0, 100}, {"CH", 0, 100}, {"SP", 0, 100}, {"FO", 0, 100}
 };
@@ -159,17 +159,17 @@ static const ModInfo kModInfo[JM_COUNT] = {
 // the knob values are never touched. Both use the rules below.
 enum MacroId : uint8_t { MC_ENERGY, MC_CHAOS, MC_SPACE, MC_FOCUS, MC_COUNT };
 static_assert(JM_MACRO0 + MC_COUNT == JM_COUNT, "the macros are the last CV settings, in MacroId order");
-// target: 0 = off, 1..8 = that lane, 9 = all lanes, 10 = the FX sets (v8.3, FX build; param 0..2 =
-// Morph FX, Glitch FX, Chop FX, see Engine::fx_u)
+// target: 0 = off, 1..8 = that lane, 9 = all lanes, 10 = the FX sets (FX build; param 0..3 =
+// Morph FX, Glitch FX, Chop FX, Space FX, see Engine::fx_u)
 static constexpr int kModTargetAll = kLanes + 1;
 static constexpr int kModTargetFx = kLanes + 2;
-static constexpr int kFxSets = 3;
+static constexpr int kFxSets = 4;
 struct ModSlot {
   uint8_t target = 0;
   uint8_t param = JM_DENSITY;
   int8_t atten = 20;             // -40..40, units of 5 %  (20 = 100 %, negative inverts)
   int8_t offset = 0;             // -20..20, units of 5 %  of full scale (+-5 V)
-  // v8.2 lane patching: where the input reads from. 0 = its own jack (the default), 1..8 = jack
+  // lane patching: where the input reads from. 0 = its own jack (the default), 1..8 = jack
   // IN1..IN8, 9..16 = lane L1..L8's output (as if patched by cable, read one tick late).
   uint8_t src = 0;
 };
@@ -309,10 +309,10 @@ struct LaneSettings {            // saved
   // --- v8: attack and decay of CV shapes, % of the cycle (50 / 50 = the whole cycle, as drawn)
   uint8_t att = 50;              // 1..100: the rising half of the shape takes this much of the cycle
   uint8_t dec = 50;              // 1..100: the falling half takes this much; the rest of the cycle rests
-  // --- v8.3: feel (TRIG, GATE and PITCH lanes with their own timing; a follower takes its leader's)
+  // --- feel (TRIG, GATE and PITCH lanes with their own timing; a follower takes its leader's)
   int8_t  nudge = 0;             // -30..30 ms: every step this much late (+) or early (-)
   uint8_t human = 0;             // 0..30 ms: each step starts up to this much late, at random
-  // --- v8.3: CV shapes
+  // --- CV shapes
   uint8_t restart = 0;           // 0..100 %: chance on each beat that the cycle starts again
   uint8_t riser = 0;             // 0 off, 1 / 2 / 3 = 1 / 2 / 4 bars: while the X lanes are out, the
                                  // lane's level ramps from 0 up to itself over that time
@@ -361,7 +361,7 @@ class Engine {
 
   uint32_t beat = 0, frac = 0;
 
-  // Swing (v8.3), 50..75 %: where the second 16th of each 8th note starts, in % of the 8th. 50 is
+  // Swing, 50..75 %: where the second 16th of each 8th note starts, in % of the 8th. 50 is
   // straight, 66 a triplet feel, 75 dotted. It bends the time of every lane stepping in 16ths or
   // faster (x4, x8, x16 ...; a follower with its leader); slower lanes have no off-beat 16ths.
   uint8_t swing = 50;
@@ -388,10 +388,10 @@ class Engine {
   ModSlot mod[kLanes];           // one per CV input
   int32_t cv_in[kLanes] = {0};   // raw CV, 1536 per volt, set by the wrapper every tick
   uint32_t modded[kLanes] = {0}; // bit p set = setting p of this lane is moved by CV (for the display)
-  uint8_t cv_macro[kLanes][MC_COUNT] = {};   // v8.1: each macro's CV amount on each lane, 0..100 (display)
-  // v8.3: CV on the FX sets (target kModTargetFx). fx_u[k] is how far set k is pushed, -1..1 of its
+  uint8_t cv_macro[kLanes][MC_COUNT] = {};   // each macro's CV amount on each lane, 0..100 (display)
+  // CV on the FX sets (target kModTargetFx). fx_u[k] is how far set k is pushed, -1..1 of its
   // whole range (the app adds u * 200 to the set's position), fx_on bit k = an input steers set k.
-  float fx_u[kFxSets] = {0.f, 0.f, 0.f};
+  float fx_u[kFxSets] = {};
   uint8_t fx_on = 0;
 
   // What input s reads now, raw (1536 per volt): a jack, or a lane's output from the last tick.
@@ -460,7 +460,7 @@ class Engine {
       for (int p = 0; p < JM_COUNT; ++p) acc[i][p] = 0.0f;
       for (int m = 0; m < MC_COUNT; ++m) cv_macro[i][m] = 0;
     }
-    float fu[kFxSets] = {0.f, 0.f, 0.f};
+    float fu[kFxSets] = {};
     uint8_t fon = 0;
     for (int s = 0; s < kLanes; ++s) {
       const ModSlot &m = mod[s];
@@ -498,7 +498,7 @@ class Engine {
         else SetMod(eff[t], p, v);
       }
     }
-    // v8.1: CV on a macro pushes the played settings, from what the knobs and the CV above give,
+    // CV on a macro pushes the played settings, from what the knobs and the CV above give,
     // in the order Energy, Chaos, Space, Focus.
     for (int t = 0; t < kLanes; ++t)
       for (int m = 0; m < MC_COUNT; ++m) {
@@ -617,7 +617,7 @@ class Engine {
 
   // Back to step 1 on every lane. clear_drift = false keeps any drifted pattern (used by stop).
   void ResetPosition(bool clear_drift = true) {
-    ++resets;                                 // MIDI out (v8.3): a reset while running sends Start
+    ++resets;                                 // MIDI out: a reset while running sends Start
     for (int i = 0; i < kLanes; ++i) anchor_key_[i] = 0;
     beat = 0; frac = 0;
     last_beat_ = 0;
@@ -667,7 +667,7 @@ class Engine {
 
   void StopExt() { ext_synced_once_ = false; }
 
-  // MIDI clock out (v8.3): which of the 24 clocks a beat the master position is on. Counts up
+  // MIDI clock out: which of the 24 clocks a beat the master position is on. Counts up
   // through the song and back to 0 at a reset or when the beat counter wraps.
   int32_t MidiClock() const { return (int32_t)(beat * 24u + (uint32_t)(((uint64_t)frac * 24u) >> 32)); }
 
@@ -724,7 +724,7 @@ class Engine {
   }
   uint32_t last_beat_ = 0;
 
-  // ---- seed rolls (v7.3) ---------------------------------------------------------------
+  // ---- seed rolls ---------------------------------------------------------------
   // A roll picks a truly random new seed for a lane's pattern (its leader's, for a follower).
   // It waits for the bar's 1, like bank switches and the X return, so it lands on the downbeat.
   // Each lane keeps its last 8 seeds: UndoSeed steps back through them. Locked lanes never roll.
@@ -742,7 +742,7 @@ class Engine {
     pend_seed_[pl] = n; pend_[pl] = n != lane[pl].seed;
     return true;
   }
-  // A seed typed in by number (PATTERN page, v7.7): waits for the bar's 1 like a roll and goes
+  // A seed typed in by number (PATTERN page): waits for the bar's 1 like a roll and goes
   // into the same history, so a turn back undoes it. Locked lanes refuse.
   FLASHMEM bool SetSeed(int l, uint16_t v) {
     const int pl = LeaderOf(l);
@@ -826,7 +826,7 @@ class Engine {
       p.scale = acid_scale;
       p.ratio = g.ratio;
       lane[2].ratio = (uint8_t)FindRatio(4, 1);
-      ApplyPreset(3, 1);                     // v8.3: lane 4 a kick on every beat (4FLOOR), every one plays
+      ApplyPreset(3, 1);                     // lane 4 a kick on every beat (4FLOOR), every one plays
       lane[3].prob = 100;
       for (int i = 0; i < kLanes; ++i) st[i].resync = true;
     }
@@ -841,7 +841,7 @@ class Engine {
     return true;
   }
 
-  // Saving (v8.3): a locked lane's pattern as it is, drift included, so a load plays it exactly.
+  // Saving: a locked lane's pattern as it is, drift included, so a load plays it exactly.
   struct PatternSave { uint32_t gate, acc, tie; uint8_t len; uint16_t seed; uint8_t gen[32]; };
   bool GetPattern(int l, PatternSave &o) const {
     const PatCache &c = pat_[l];
@@ -1031,7 +1031,7 @@ class Engine {
       if (p.src == SRC_3PO) hit = (Rand32(p.seed, pl, (uint32_t)i | (uint32_t)c.gen[i] << 5, 10) % 100) < dp;
       else hit = EuclidHit((uint32_t)i, p.steps, p.pulses, p.rot);
       // 3PO rolls an accent and a tie on every step, as TB-3PO does. A Euclid pattern is sparse, so
-      // it rolls them only on its hits (v7.4): AC and TI then give about the same rate per played
+      // it rolls them only on its hits: AC and TI then give about the same rate per played
       // step on both sources. Rests carry no accent or tie; la / lt keep the last hit's roll for
       // the "less consecutive" rule.
       bool ai = false, ti = false;

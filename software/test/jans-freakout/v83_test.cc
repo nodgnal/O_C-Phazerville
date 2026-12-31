@@ -149,7 +149,7 @@ int main() {
   { static A a; Setup(a, 1); jf::Engine &e = a.engine;
     a.page = A::PAGE_CV; a.cv_sel = 2; e.mod[2].src = jf::SourceCode(5, 2); e.mod[4].src = jf::SourceCode(9, 4); Draw(a);
     CHECK(Row(3).find("SR JACK6") == 0 && Row(2).find("J6") != std::string::npos && Row(2).find("L2") != std::string::npos, "SR JACK6, strip J6 and L2 (%s | %s)", Row(3).c_str(), Row(2).c_str());
-    a.page = A::PAGE_LANE; a.lane_page = A::LP_MOD; a.mod_cursor = 2 * A::MF_COUNT; Draw(a);
+    a.page = A::PAGE_LANE; a.lane_page = A::LP_MOD; a.mod_cursor = 2; Draw(a);
     CHECK(Has("J6") && !Has("I6") && screen().bad_chars == 0, "MOD page: J6");
     e.mod[2].src = 0; e.mod[4].src = 0;
     // every CV-steerable setting: the played value on the CV line reads as on its lane page
@@ -185,8 +185,8 @@ int main() {
 #ifdef JF_FX
     CHECK(e.mod[0].target == jf::kModTargetFx && e.mod[0].param == 0, "FX build: TG ends on FX, PM MO");
     for (int i = 0; i < 5; ++i) a.EditCv(A::C_PARAM, 1);
-    CHECK(e.mod[0].param == 2, "PM MO GL CH only");
-    Draw(a); CHECK(Has("TG FX") && Has("PM CH") && Has("FX Chop 0>") && screen().bad_chars == 0, "FX on the CV page (%s)", Row(6).c_str());
+    CHECK(e.mod[0].param == 3, "PM MO GL CH SP only (v8.4: Space FX)");
+    Draw(a); CHECK(Has("TG FX") && Has("PM SP") && Has("FX Space 0>") && screen().bad_chars == 0, "FX on the CV page (%s)", Row(6).c_str());
 #else
     CHECK(e.mod[0].target == jf::kModTargetAll, "no FX build: TG ends on ALL");
 #endif
@@ -416,7 +416,7 @@ int main() {
   { static A a; Setup(a, 0); Run(a, 50); a.page = A::PAGE_PLAY; a.play_set = A::PS_MORPH;
     for (int i = 0; i < 4; ++i) Enc(a, false, -1);           // Morph: DARK 20
     Hold(a, OC::CONTROL_BUTTON_L); for (int i = 0; i < 2; ++i) Enc(a, false, 1);   // Glitch: 1/8
-    Hold(a, OC::CONTROL_BUTTON_L); Hold(a, OC::CONTROL_BUTTON_L);                  // back to Morph
+    while (a.fx_.morph_set() != fx::Page::SET_MORPH) Hold(a, OC::CONTROL_BUTTON_L);   // back to Morph
     const uint32_t fo = a.engine.freakout_at;
     Btn(a, OC::CONTROL_BUTTON_Y); CHECK(a.fx_.set_pos(0) == 0 && a.fx_.set_pos(1) == 25, "short Y: only Morph FX clean");
     Btn(a, OC::CONTROL_BUTTON_Y); CHECK(a.fx_.set_pos(0) == -20, "short Y again: back");

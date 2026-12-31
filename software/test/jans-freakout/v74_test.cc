@@ -38,7 +38,7 @@ int main() {
   // ---- leaving PLAY commits what you hear
   { static A a; Setup(a); Enc(a, false, -2);                              // 0 and 1
     int n = 0; do { Btn(a, OC::CONTROL_BUTTON_B); ++n; } while (a.page != A::PAGE_PLAY && n < 10);
-    CHECK(n == 6 && !a.play_adj, "back on PLAY after B round 6 pages (v8.0, lane 1 has no SCOPE), picking lanes (%d)", n);
+    CHECK(n == 5 && !a.play_adj, "back on PLAY after B round 5 pages (lane 1 has no SCOPE), picking lanes (%d)", n);
     Btn(a, OC::CONTROL_BUTTON_R); CHECK(a.play_adj, "right press: adjusting");
     CHECK(Busy(a, 2) == 0 && Busy(a, 3) == 1, "values stay where they were");
     Enc(a, false, 1); CHECK(Busy(a, 2) == 1 && Busy(a, 3) == 2, "new snapshot: 0,1 -> 1,2 (%d %d)", Busy(a, 2), Busy(a, 3)); }

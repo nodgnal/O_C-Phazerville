@@ -110,11 +110,11 @@ int main() {
   Btn(a, OC::CONTROL_BUTTON_B); CHECK(a.lane_page == AppJansFreakout::LP_MOD, "TRIG lane: B skips SCOPE, PATTERN -> MOD");
   Btn(a, OC::CONTROL_BUTTON_A); Btn(a, OC::CONTROL_BUTTON_A);
   CHECK(a.page == AppJansFreakout::PAGE_LANE && a.lane_page == AppJansFreakout::LP_SOUND, "A x2: MOD -> PATTERN -> SOUND");
-  screen().clear(); a.DrawMenu(); CHECK(screen().px[3][AppJansFreakout::kPageDotX + 30] != '#', "TRIG lane: 6 squares, no 7th");
+  screen().clear(); a.DrawMenu(); CHECK(screen().px[3][AppJansFreakout::kPageDotX + 25] != '#', "TRIG lane: 5 squares, no 6th");
   // CV lane 5: 4 pages, 4 squares
   for (int i = 0; i < 4; ++i) Enc(a, true, 1);
   CHECK(a.lane_sel == 4, "lane 5");
-  screen().clear(); a.DrawMenu(); CHECK(screen().px[3][AppJansFreakout::kPageDotX + 30] == '#', "CV lane: 7 squares (SCOPE has one)");
+  screen().clear(); a.DrawMenu(); CHECK(screen().px[3][AppJansFreakout::kPageDotX + 25] == '#', "CV lane: 6 squares (SCOPE has one)");
   CHECK(Lit(20, 28) > 100, "SOUND page of a CV lane shows the mini scope (%d px)", Lit(20, 28));
   Btn(a, OC::CONTROL_BUTTON_B); Btn(a, OC::CONTROL_BUTTON_B);
   CHECK(a.lane_page == AppJansFreakout::LP_SCOPE, "CV lane: B, B = SOUND -> PATTERN -> SCOPE");

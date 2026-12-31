@@ -51,6 +51,6 @@ int main() {
   for (int t = 0; t < 70000 && a.engine.cv_macro[1][jf::MC_FOCUS] > flo; ++t) Run(a, 1); Save(a, "a10_lane2_open.pgm");
   a.page = A::PAGE_PLAY; a.play_set = A::PS_FOCUS; a.lane_sel = 1; a.play_adj = false; a.play_all = false; a.play_grp = 0;
   for (int t = 0; t < 30000 && a.engine.cv_macro[1][jf::MC_FOCUS] < 60; ++t) Run(a, 1); Save(a, "a11_play_focus.pgm");
-  a.page = A::PAGE_LANE; a.lane_page = A::LP_MOD; a.lane_sel = 1; a.mod_cursor = 1 * A::MF_COUNT; Save(a, "a12_mod_lane2.pgm");
+  a.page = A::PAGE_LANE; a.lane_page = A::LP_MOD; a.lane_sel = 1; a.mod_cursor = 1; Save(a, "a12_mod_lane2.pgm");
   return 0;
 }

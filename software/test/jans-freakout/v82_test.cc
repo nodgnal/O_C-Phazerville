@@ -125,24 +125,23 @@ int main() {
 
   // ---- 5. MOD page: the source at the end of the row, the input named in full
   { static A a; Setup(a, 1); jf::Engine &e = a.engine;
-    a.page = A::PAGE_LANE; a.lane_page = A::LP_MOD; a.lane_sel = 1; a.mod_cursor = 2 * A::MF_COUNT;
+    a.page = A::PAGE_LANE; a.lane_page = A::LP_MOD; a.lane_sel = 1; a.mod_cursor = 2;
     Patch(e, 2, 2, jf::JM_PROB, 20, 4, LaneSrc(4));
     Draw(a); CHECK(Row(2) == "Input 3: Probability", "strip: Input 3: Probability (%s)", Row(2).c_str());
     bool row = false; for (int r = 3; r <= 6; ++r) row |= Row(r).find("3 PB") == 0 && Row(r).size() == 21 && Row(r).substr(19) == "L5";
     CHECK(row, "row 3 ends with L5");
-    a.mod_cursor = 3 * A::MF_COUNT; Draw(a); CHECK(Row(2) == "Input 4: not used", "free input (%s)", Row(2).c_str());
+    a.mod_cursor = 3; Draw(a); CHECK(Row(2) == "Input 4: not used", "free input (%s)", Row(2).c_str());
     Patch(e, 3, 6, jf::JM_LEVEL); Draw(a); CHECK(Row(2) == "Input 4: on lane 6", "another lane's input (%s)", Row(2).c_str());
     Patch(e, 3, jf::kModTargetAll, jf::JM_OCTJ); Draw(a); CHECK(Row(2) == "Input 4: Octave jump", "an ALL input (%s)", Row(2).c_str());
     int bad = 0; bool fit = true;
-    for (int l = 0; l < 8; ++l) for (int p = 0; p < jf::JM_COUNT; ++p) for (int c = 0; c < 8 * A::MF_COUNT; ++c) {
-      a.lane_sel = (int8_t)l; a.mod_cursor = (int8_t)c; Patch(e, c / A::MF_COUNT, jf::kModTargetAll, p, -40, -20, LaneSrc(7));
+    for (int l = 0; l < 8; ++l) for (int p = 0; p < jf::JM_COUNT; ++p) for (int c = 0; c < 8; ++c) {
+      a.lane_sel = (int8_t)l; a.mod_cursor = (int8_t)c; Patch(e, c, jf::kModTargetAll, p, -40, -20, LaneSrc(7));
       Draw(a); bad += screen().bad_chars; for (int r = 2; r <= 6; ++r) fit &= Row(r).size() <= 21;
     }
     CHECK(fit && bad == 0, "every MOD page row fits and draws (%d bad)", bad);
-    // the offset highlight stays clear of the source
-    a.lane_sel = 1; a.mod_cursor = 2 * A::MF_COUNT + A::MF_OFFSET; Patch(e, 2, 2, jf::JM_PROB, 20, 20, LaneSrc(4));
-    Draw(a); bool clear = true; for (int r = 3; r <= 6; ++r) if (Row(r).find("3 PB") == 0) { const int y = r * 8; clear = Lit(113, y - 1, 113, y + 7) == 0; }
-    CHECK(clear, "offset highlight ends before x 114"); }
+    // v8.4: the MOD page picks a row; the whole row is inverted, source included
+    a.lane_sel = 1; a.mod_cursor = 2; Patch(e, 2, 2, jf::JM_PROB, 20, 20, LaneSrc(4));
+    Draw(a); CHECK(Lit(0, A::kRowY + 8 - 1, 125, A::kRowY + 8 - 1) == 126, "the picked row (input 3, second on screen) is inverted across"); }
 
   // ---- 6. recipes
   { static A a; Setup(a, 0); jf::Engine &e = a.engine;   // DRUMS: no pitch lane

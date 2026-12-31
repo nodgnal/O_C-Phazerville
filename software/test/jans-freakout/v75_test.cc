@@ -21,8 +21,8 @@ int main() {
       const int c = a.cursor; Btn(a, OC::CONTROL_BUTTON_L);
       CHECK(a.page == A::PAGE_LANE && a.lane_page == order[k] && a.cursor == c && a.engine.lane[4].mute == 0, "page %d: left press changes nothing", order[k]);
       Btn(a, OC::CONTROL_BUTTON_B); }
-    CHECK(a.page == A::PAGE_CV, "B: SOUND, PATTERN, SCOPE, MOD, then CV");
-    Btn(a, OC::CONTROL_BUTTON_L); CHECK(a.page == A::PAGE_CV, "left press does nothing on CV");
+    CHECK(a.page == A::PAGE_GLOBAL, "B: SOUND, PATTERN, SCOPE, MOD, then GLOBAL");
+    Btn(a, OC::CONTROL_BUTTON_L); CHECK(a.page == A::PAGE_GLOBAL, "left press does nothing on GLOBAL");
     Btn(a, OC::CONTROL_BUTTON_A); CHECK(a.page == A::PAGE_LANE && a.lane_page == A::LP_MOD, "A: back to MOD");
     Hold(a, OC::CONTROL_BUTTON_L); CHECK(a.engine.lane[4].mute == 1 && a.lane_page == A::LP_MOD, "hold left still mutes"); }
   // ---- PLAY (v8.0 knobs): left turn = setting; right knob picks the lane, press = adjust
@@ -57,7 +57,7 @@ int main() {
     Draw(a); CHECK(Lit(1, 11, 126, 18) < 8 * 60, "no lane inverted on ALL");
     // ---- leaving PLAY resets the right knob to picking
     Btn(a, OC::CONTROL_BUTTON_R); { int n = 0; do { Btn(a, OC::CONTROL_BUTTON_B); ++n; } while (a.page != A::PAGE_PLAY && n < 10);
-      CHECK(n == 7 && !a.play_adj && a.play_all, "B round 7 pages back to PLAY: picking again, ALL kept (%d)", n); }
+      CHECK(n == 6 && !a.play_adj && a.play_all, "B round 6 pages back to PLAY: picking again, ALL kept (%d)", n); }
     Btn(a, OC::CONTROL_BUTTON_R); Btn(a, OC::CONTROL_BUTTON_Y);
     CHECK(a.page == A::PAGE_PLAY && a.play_adj, "a short Y keeps the page and mode (still adjusting; v8.0: it drops the value)");
     Btn(a, OC::CONTROL_BUTTON_R);

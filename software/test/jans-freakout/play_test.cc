@@ -23,17 +23,15 @@ static void Draw(A &a) { screen().clear(); screen().bad_chars = 0; a.DrawMenu();
 int main() {
   // ---- page order: LANE -> PLAY -> CV -> GLOBAL -> LANE, Y the other way
   { static A a; a.Init();
-    // v8.0: one page list, PLAY, SOUND, PATTERN, (SCOPE on a CV lane), MOD, CV, GLOBAL; B next, A previous
+    // one page list, PLAY, SOUND, PATTERN, (SCOPE on a CV lane), MOD (the CV settings under it), GLOBAL; B next, A previous
     CHECK(a.page == A::PAGE_PLAY, "v8.0: opens on PLAY");
     Btn(a, OC::CONTROL_BUTTON_B); CHECK(a.page == A::PAGE_LANE && a.lane_page == A::LP_SOUND, "B: PLAY -> SOUND");
     Btn(a, OC::CONTROL_BUTTON_B); CHECK(a.page == A::PAGE_LANE && a.lane_page == A::LP_PATTERN, "B: SOUND -> PATTERN");
     Btn(a, OC::CONTROL_BUTTON_B); CHECK(a.page == A::PAGE_LANE && a.lane_page == A::LP_MOD, "B: PATTERN -> MOD (lane 1 TRIG: no SCOPE)");
-    Btn(a, OC::CONTROL_BUTTON_B); CHECK(a.page == A::PAGE_CV, "B: MOD -> CV");
-    Btn(a, OC::CONTROL_BUTTON_B); CHECK(a.page == A::PAGE_GLOBAL, "B: CV -> GLOBAL");
+    Btn(a, OC::CONTROL_BUTTON_B); CHECK(a.page == A::PAGE_GLOBAL, "B: MOD -> GLOBAL");
     Btn(a, OC::CONTROL_BUTTON_B); CHECK(a.page == A::PAGE_PLAY, "B: GLOBAL -> PLAY (wraps)");
     Btn(a, OC::CONTROL_BUTTON_A); CHECK(a.page == A::PAGE_GLOBAL, "A: PLAY -> GLOBAL (wraps)");
-    Btn(a, OC::CONTROL_BUTTON_A); CHECK(a.page == A::PAGE_CV, "A: GLOBAL -> CV");
-    Btn(a, OC::CONTROL_BUTTON_A); CHECK(a.page == A::PAGE_LANE && a.lane_page == A::LP_MOD, "A: CV -> MOD");
+    Btn(a, OC::CONTROL_BUTTON_A); CHECK(a.page == A::PAGE_LANE && a.lane_page == A::LP_MOD, "A: GLOBAL -> MOD");
     Btn(a, OC::CONTROL_BUTTON_Y); CHECK(a.page == A::PAGE_LANE && a.lane_page == A::LP_MOD, "v7.9: a short Y changes no page");
     Btn(a, OC::CONTROL_BUTTON_A); Btn(a, OC::CONTROL_BUTTON_A); Btn(a, OC::CONTROL_BUTTON_A); CHECK(a.page == A::PAGE_PLAY, "A x3: MOD -> PATTERN -> SOUND -> PLAY");
     Draw(a); CHECK(Has("Jan's FO") && screen().bad_chars == 0, "PLAY header");
@@ -45,9 +43,9 @@ int main() {
     a.engine.ext_ppqn = 4; Draw(a);
     CHECK(Has("x4") && Lit(86, 0, 99, 9) == 0 && Lit(112, 0, 121, 9) == 0, "shows x4 for the trigger clock, gaps clear");
     a.engine.ext_ppqn = 24;
-    // a CV lane has 7 squares (x 52..85): still clear of MIDI and of the BPM (x 88), and of the name
+    // a CV lane has 6 squares (x 52..80): still clear of MIDI and of the BPM (x 88), and of the name
     a.lane_sel = 4; Draw(a);
-    CHECK(Lit(A::kPageDotX + 30, 3, A::kPageDotX + 33, 6) > 0 && Lit(86, 0, 93, 9) == 0, "7th square drawn, gap before MIDI");
+    CHECK(Lit(A::kPageDotX + 25, 3, A::kPageDotX + 28, 6) > 0 && Lit(A::kPageDotX + 30, 0, 93, 9) == 0, "6th square drawn, gap before MIDI");
     a.engine.ext_sync = false; Draw(a);
     CHECK(Lit(86, 0, 87, 9) == 0 && Lit(88, 0, 117, 9) > 0, "gap between the squares and the BPM");
     CHECK(Lit(49, 0, 51, 9) == 0, "gap between Jan's FO and the first square");
@@ -166,7 +164,9 @@ int main() {
     Btn(a, OC::CONTROL_BUTTON_B); Btn(a, OC::CONTROL_BUTTON_B); Btn(a, OC::CONTROL_BUTTON_B); CHECK(a.page == A::PAGE_LANE, "B x3: LANE");
     { const uint32_t fo = a.engine.freakout_at; HoldY(a); int p = 0; for (int i = 0; i < 8; ++i) p += a.engine.SeedPending(i);
       CHECK(p == 0 && a.page == A::PAGE_LANE && a.engine.freakout_at == fo, "hold Y on the lane page: nothing (%d waiting)", p); }
-    Btn(a, OC::CONTROL_BUTTON_B); Btn(a, OC::CONTROL_BUTTON_B); CHECK(a.page == A::PAGE_CV, "on CV");
+    for (int i = 0; i < 3 && a.lane_page != A::LP_MOD; ++i) Btn(a, OC::CONTROL_BUTTON_B);
+    CHECK(a.page == A::PAGE_LANE && a.lane_page == A::LP_MOD, "on MOD");
+    Btn(a, OC::CONTROL_BUTTON_R); CHECK(a.page == A::PAGE_CV, "right press: an input's CV settings");
     HoldY(a); { int p = 0; for (int i = 0; i < 8; ++i) p += a.engine.SeedPending(i); CHECK(p == 0 && a.page == A::PAGE_CV, "hold Y on CV: nothing"); }
     Btn(a, OC::CONTROL_BUTTON_B); HoldY(a); { int p = 0; for (int i = 0; i < 8; ++i) p += a.engine.SeedPending(i); CHECK(p == 0 && a.page == A::PAGE_GLOBAL, "hold Y on GLOBAL: nothing"); } }
 

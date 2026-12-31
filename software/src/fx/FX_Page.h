@@ -1,7 +1,7 @@
 // Freakout FX as a page of Jan's Freakout. The sequencer keeps running, and the echo
 // and repeat follow its tempo. Everything about the page is here; JansFreakout.h only
-// has short hooks into it (search for JF_FX). Morph FX, Glitch FX and Chop FX, played from
-// Jan's PLAY page, live here too.
+// has short hooks into it (search for JF_FX). Morph FX, Glitch FX, Chop FX and Space FX, played
+// from Jan's PLAY page, live here too.
 //
 // FX is in the audio path whenever Jan's is the current app, clean until played (so a mono
 // input is on both outputs from the start). It leaves when the app menu is opened.
@@ -16,6 +16,7 @@ class Page {
 public:
   enum Item : int8_t {
     ITEM_FILTER, ITEM_RESO, ITEM_ECHO, ITEM_FEEDBACK, ITEM_SEND, ITEM_ECHOLVL,
+    ITEM_RV_MIX, ITEM_RV_SIZE, ITEM_RV_DECAY, ITEM_RV_TONE, ITEM_RV_PRE, ITEM_RV_GATE,
     ITEM_REPEAT, ITEM_REVERSE, ITEM_LEVEL, ITEM_INPUT, ITEM_KICK, ITEM_COUNT
   };
   static constexpr int kRows = 4;
@@ -37,21 +38,25 @@ public:
   }
 
   // ---- Morph FX (played from Jan's PLAY page) ----
-  // Three sets that stack, each one position -100..+100 with 0 = clean: MORPH (DARK / LIFT),
-  // GLITCH (CRUSH / STUTTER) and CHOP (PING-PONG / JUMP). Holding the left knob steps through them;
-  // the controls work on the set showing.
-  static constexpr int kSets = 3;
-  enum Set : int8_t { SET_MORPH, SET_GLITCH, SET_CHOP };
+  // Four sets that stack, each one position -100..+100 with 0 = clean: MORPH (DARK / LIFT),
+  // GLITCH (CRUSH / STUTTER), CHOP (PING-PONG / JUMP) and SPACE (PLATE / GATED). Holding the
+  // left knob steps through them; the controls work on the set showing.
+  static constexpr int kSets = 4;
+  enum Set : int8_t { SET_MORPH, SET_GLITCH, SET_CHOP, SET_SPACE };
   FLASHMEM void MorphTurn(int dir) {
     if (locked_[set_]) return;
-    pos_[set_] = set_ == SET_GLITCH ? GlitchStep(pos_[set_], dir)
-               : (set_ == SET_CHOP ? ChopStep(pos_[set_], dir) : MorphStep(pos_[set_], dir));
+    switch (set_) {
+      case SET_GLITCH: pos_[set_] = GlitchStep(pos_[set_], dir); break;
+      case SET_CHOP:   pos_[set_] = ChopStep(pos_[set_], dir); break;
+      case SET_SPACE:  pos_[set_] = SpaceStep(pos_[set_], dir); break;
+      default:         pos_[set_] = MorphStep(pos_[set_], dir); break;
+    }
     back_[set_] = 0;                         // a turn forgets what a Y could bring back
     params_.bypass = false;
     Apply();
   }
-  // Y (v8.3): a short press snaps the set showing to clean, again brings it back. Hold Y: every set
-  // that is not clean snaps to clean; when all three are clean, it brings back what it cleared.
+  // Y: a short press snaps the set showing to clean, again brings it back. Hold Y: every set
+  // that is not clean snaps to clean; when all are clean, it brings back what it cleared.
   // Works when locked too; echoes already sounding ring out.
   FLASHMEM void MorphClear(bool all) {
     bool any = false;
@@ -64,10 +69,11 @@ public:
     params_.bypass = false;
     Apply();
   }
-  // CV on the sets (v8.3, TG FX on the CV page). u[k] moves set k by u * 200 from its knob position,
-  // held to -100..100; bit k of `on` says an input steers set k. Morph FX follows at once; Glitch FX
-  // and Chop FX take the nearest step and change on the beat (beat = true on the first call of a
-  // beat), so a loop never changes length halfway. Called from the app's Loop().
+  // CV on the sets (TG FX in the CV settings). u[k] moves set k by u * 200 from its knob position,
+  // held to -100..100; bit k of `on` says an input steers set k. Morph FX follows at once; the other
+  // sets take the nearest step (CRUSH and PLATE take every position) and change on the beat (beat =
+  // true on the first call of a beat), so a loop or a gate never changes length halfway. Called from
+  // the app's Loop().
   FLASHMEM void CvUpdate(const float *u, uint8_t on, bool beat) {
     bool change = false;
     for (int i = 0; i < kSets; ++i) {
@@ -81,6 +87,7 @@ public:
         v = ClampI(cv_raw_[i], -100, 100);
         if (i == SET_GLITCH) v = GlitchSnap(v);
         else if (i == SET_CHOP) v = ChopSnap(v);
+        else if (i == SET_SPACE) v = SpaceSnap(v);
       }
       if (is != was || v != cv_pos_[i]) change = true;
       cv_pos_[i] = v;
@@ -93,9 +100,10 @@ public:
   int set_pos(int i) const { return Pos(i); }
   FLASHMEM void MorphSwitch() { set_ = (set_ + 1) % kSets; }  // shows the next set; no sound change
   FLASHMEM void MorphLock() { locked_[set_] = !locked_[set_]; }   // stops the knob only
-  FLASHMEM void MorphRandom(uint32_t seed) {      // Chop: new JUMP dice
+  FLASHMEM void MorphRandom(uint32_t seed) {      // Chop: new JUMP dice; Space: a new room
     if (set_ == SET_GLITCH) grit_ = RandomGrit(seed);
     else if (set_ == SET_CHOP) chop_.seed = seed * 2654435761u + 11u;
+    else if (set_ == SET_SPACE) room_ = RandomRoom(seed);
     else flavour_ = RandomFlavour(seed);
     random_[set_] = true;
     Apply();
@@ -103,25 +111,35 @@ public:
   FLASHMEM void MorphPlain() {
     if (set_ == SET_GLITCH) grit_ = Grit();
     else if (set_ == SET_CHOP) chop_ = ChopStyle();
+    else if (set_ == SET_SPACE) room_ = Room();
     else flavour_ = Flavour();
     random_[set_] = false;
     Apply();
   }
   int morph_set() const { return set_; }
   int morph() const { return Pos(set_); }                                  // what plays, CV included
-  int morph_other(int k) const { return Pos((set_ + 1 + k) % kSets); }   // k = 0, 1: the next two sets
+  int morph_other(int k) const { return Pos((set_ + 1 + k) % kSets); }   // k = 0 .. kSets - 2: the next sets
   bool locked() const { return locked_[set_]; }
   bool random_on() const { return random_[set_]; }
   FLASHMEM const char *MorphName() const {
-    return set_ == SET_GLITCH ? "Glitch FX" : (set_ == SET_CHOP ? "Chop FX" : "Morph FX");
+    static const char *const kNames[kSets] = { "Morph FX", "Glitch FX", "Chop FX", "Space FX" };
+    return kNames[set_];
   }
-  // The bottom row's value on PLAY: CLEAN, DARK 40%, R1/2 88%, PONG 1/8, PONG /4, JUMP 16-8 ...
+  // The bottom row's value on PLAY: CLEAN, DARK 40%, R1/2 88%, PONG 1/8, PONG /4, JUMP 16-8,
+  // PLATE 40%, GATE 1/8 (NO MEM: no reverb without PSRAM) ...
   // STUTTER and PING-PONG name the length the loop really plays: a note longer than the memory (no
   // PSRAM, or a bar below 120 BPM) is halved, and so is the name. JUMP names its band by the notes'
   // numbers: JUMP 16-8 = 1/16 to 1/8, JUMP 2-1 = 1/2 to 1 bar.
   FLASHMEM void MorphValue(char *out, int size) const {
     const int m = Pos(set_), a = m < 0 ? -m : m;
     if (m == 0) { snprintf(out, size, "CLEAN"); return; }
+    if (set_ == SET_SPACE) {
+      AudioFx *f = OC::AudioIO::Fx();
+      if (f && !f->has_reverb()) snprintf(out, size, "NO MEM");
+      else if (m < 0) snprintf(out, size, "PLATE %d%%", a);
+      else snprintf(out, size, "GATE %s", kGateNames[SpaceZone(m)]);
+      return;
+    }
     if (set_ == SET_MORPH) { snprintf(out, size, "%s %d%%", m < 0 ? "DARK" : "LIFT", a); return; }
     if (set_ == SET_GLITCH) {
       if (m < 0) { snprintf(out, size, "CRUSH %d%%", a); return; }
@@ -180,6 +198,12 @@ public:
       case ITEM_FEEDBACK: params_.feedback += dir; break;
       case ITEM_SEND:     params_.send += dir; break;
       case ITEM_ECHOLVL:  params_.echo_level += dir; break;
+      case ITEM_RV_MIX:   params_.rv_mix += dir; break;
+      case ITEM_RV_SIZE:  params_.rv_size += dir; break;
+      case ITEM_RV_DECAY: params_.rv_decay += dir; break;
+      case ITEM_RV_TONE:  params_.rv_tone += dir; break;
+      case ITEM_RV_PRE:   params_.rv_pre += step; break;
+      case ITEM_RV_GATE:  params_.rv_gate += step; break;
       case ITEM_REPEAT:   params_.repeat_div += step; break;
       case ITEM_REVERSE:  params_.reverse = dir > 0; break;
       case ITEM_LEVEL:    params_.level += dir; break;
@@ -200,6 +224,12 @@ public:
       case ITEM_FEEDBACK: params_.feedback = d.feedback; break;
       case ITEM_SEND:     params_.send = d.send; break;
       case ITEM_ECHOLVL:  params_.echo_level = d.echo_level; break;
+      case ITEM_RV_MIX:   params_.rv_mix = d.rv_mix; break;
+      case ITEM_RV_SIZE:  params_.rv_size = d.rv_size; break;
+      case ITEM_RV_DECAY: params_.rv_decay = d.rv_decay; break;
+      case ITEM_RV_TONE:  params_.rv_tone = d.rv_tone; break;
+      case ITEM_RV_PRE:   params_.rv_pre = d.rv_pre; break;
+      case ITEM_RV_GATE:  params_.rv_gate = d.rv_gate; break;
       case ITEM_REPEAT:   params_.repeat_div = d.repeat_div; break;
       case ITEM_REVERSE:  params_.reverse = d.reverse; break;
       case ITEM_LEVEL:    params_.level = d.level; break;
@@ -222,15 +252,20 @@ public:
     if (repeating_) return "REPEAT";
     if (throwing_) return "THROW";
     if (params_.bypass) return "DRY";
-    return Pos(SET_GLITCH) ? "GLITCH" : (Pos(SET_CHOP) ? "CHOP" : (Pos(SET_MORPH) ? "MORPH" : "FX"));
+    if (Pos(SET_GLITCH)) return "GLITCH";
+    if (Pos(SET_CHOP)) return "CHOP";
+    if (Pos(SET_SPACE)) return "SPACE";
+    return Pos(SET_MORPH) ? "MORPH" : "FX";
   }
 
   // Everything below the header.
   FLASHMEM void Draw() const {
     static const char *const kNames[ITEM_COUNT] = {
       "Filter", "Reso", "Echo time", "Feedback", "Send", "Echo vol",
+      "Rev mix", "Rev size", "Rev decay", "Rev tone", "Pre-delay", "Rev gate",
       "Repeat", "Reverse", "Level", "Input", "Clean kick" };
     static const char *const kEchoNames[kEchoDivs] = { "1/16", "1/8", "1/8.", "1/4" };
+    static const char *const kPreNames[kPreDivs] = { "OFF", "1/64", "1/32", "1/16" };
     static const char *const kRepeatNames[kRepeatDivs] = { "1/16", "1/8", "1/4" };
     for (int row = 0; row < kRows; ++row) {
       const int i = top_ + row;
@@ -248,6 +283,12 @@ public:
         case ITEM_FEEDBACK: graphics.printf("%d%%", params_.feedback); break;
         case ITEM_SEND:     graphics.printf("%d%%", params_.send); break;
         case ITEM_ECHOLVL:  graphics.printf("%d%%", params_.echo_level); break;
+        case ITEM_RV_MIX:   graphics.printf("%d%%", params_.rv_mix); break;
+        case ITEM_RV_SIZE:  graphics.printf("%d%%", params_.rv_size); break;
+        case ITEM_RV_DECAY: graphics.printf("%d%%", params_.rv_decay); break;
+        case ITEM_RV_TONE:  graphics.printf("%d%%", params_.rv_tone); break;
+        case ITEM_RV_PRE:   graphics.print(kPreNames[params_.rv_pre]); break;
+        case ITEM_RV_GATE:  graphics.print(kGateNames[params_.rv_gate]); break;
         case ITEM_REPEAT:   graphics.print(kRepeatNames[params_.repeat_div]); break;
         case ITEM_REVERSE:  graphics.print(params_.reverse ? "ON" : "OFF"); break;
         case ITEM_LEVEL:    graphics.printf("%d%%", params_.level); break;
@@ -268,10 +309,12 @@ public:
 
 private:
   int Pos(int i) const { return ((cv_on_ >> i) & 1) ? cv_pos_[i] : pos_[i]; }   // what set i plays
-  void Apply() const {
+  FLASHMEM void Apply() const {
     if (AudioFx *f = OC::AudioIO::Fx())
-      f->SetParams(Chop(Glitch(Morph(params_, Pos(SET_MORPH), flavour_), Pos(SET_GLITCH), grit_), Pos(SET_CHOP), chop_));
+      f->SetParams(Space(Chop(Glitch(Morph(params_, Pos(SET_MORPH), flavour_), Pos(SET_GLITCH), grit_), Pos(SET_CHOP), chop_),
+                         Pos(SET_SPACE), room_));
   }
+  static constexpr const char *kGateNames[kGateDivs] = { "OFF", "1/16", "1/8", "1/4", "1/2", "1BAR" };
   // "1/16" -> "16", "1BAR" -> "1": a JUMP band's note numbers
   static const char *Den(const char *name) { return name[1] == '/' ? name + 2 : "1"; }
   // The note a loop of `beats` really plays at today's tempo and memory: 1BAR, 1/2 .. 1/32.
@@ -301,13 +344,14 @@ private:
   float in_show_ = 0.f, out_show_ = 0.f;
   uint32_t meter_ms_ = 0, clip_ms_ = 0;
   bool clip_show_ = false;
-  int set_ = 0, pos_[kSets] = {0, 0, 0}, back_[kSets] = {0, 0, 0};
-  int cv_pos_[kSets] = {0, 0, 0}, cv_raw_[kSets] = {0, 0, 0};   // CV: the position it gives, before the steps
+  int set_ = 0, pos_[kSets] = {}, back_[kSets] = {};
+  int cv_pos_[kSets] = {}, cv_raw_[kSets] = {};   // CV: the position it gives, before the steps
   uint8_t cv_on_ = 0;
-  bool locked_[kSets] = {false, false, false}, random_[kSets] = {false, false, false}, selected_ = false;
+  bool locked_[kSets] = {}, random_[kSets] = {}, selected_ = false;
   Flavour flavour_;
   Grit grit_;
   ChopStyle chop_;
+  Room room_;
   float beat_s_ = 0.5f;
   volatile bool throwing_ = false, repeating_ = false;
 };
